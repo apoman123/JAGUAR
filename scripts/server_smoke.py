@@ -290,15 +290,16 @@ def _torch_models():
     pred = ActionConditionedPredictor(patch_dim=d, num_patches=P, hidden=32, depth=1,
                                       heads=2, M=2, context_window=2, horizon=K)
     out = pred(torch.randn(B, 2, P, d), torch.randn(B, K, 78),
-               torch.randn(B, K, 64), torch.randn(B, K, 3))
+               torch.randn(B, K, 256), torch.randn(B, K, 3))  # proprio_dim=256 default
     assert out["pred_z"].shape[1] == 2
     energy = SpatialDecomposedEnergy()
     e = energy(torch.randn(B, P, d), torch.randn(B, P, d), torch.ones(B, 1, P))
     assert e.shape == (B,)
     flow = FlowPolicyHead(action_dim=78, chunk=H, hidden=32, depth=1, heads=2)
-    cond = {"z_t": torch.randn(B, P, d), "goal": torch.randn(B, P, d),
-            "subtask_emb": torch.randn(B, 64), "proprio": torch.randn(B, 64),
-            "env": torch.randn(B, 32)}
+    # sample() contract: single-context cond (batch 1, INTERFACES §2).
+    cond = {"z_t": torch.randn(1, P, d), "goal": torch.randn(1, P, d),
+            "subtask_emb": torch.randn(1, 64), "proprio": torch.randn(1, 64),
+            "env": torch.randn(1, 32)}
     a = flow.sample(cond, n=1, steps=2)
     assert a.shape == (1, H, 78), a.shape
     lgf = LatentGoalFlow(patch_dim=d, num_patches=P, hidden=32, depth=1, heads=2,
@@ -307,7 +308,10 @@ def _torch_models():
                          J=2, steps=2)
     assert g.shape == (B, 2, P, d), g.shape
     disc = LatentDiscriminator(patch_dim=d, hidden=32)
-    s = disc(torch.randn(B, P, d), cond)
+    cond_b = {"z_t": torch.randn(B, P, d), "goal": torch.randn(B, P, d),
+              "subtask_emb": torch.randn(B, 64), "proprio": torch.randn(B, 64),
+              "env": torch.randn(B, 32)}
+    s = disc(torch.randn(B, P, d), cond_b)
     assert s.shape == (B,)
     return "PASS", "predictor/energy/flow/lgf/discriminator shapes OK"
 

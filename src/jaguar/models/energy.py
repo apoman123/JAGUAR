@@ -454,19 +454,25 @@ class SpatialDecomposedEnergy(_ModuleBase):
             raise ValueError("region_weights must have at least one region")
         batch, n_patches, dim = pred.shape
 
+        # dtype unification: numpy callers hand float64 masks while torch
+        # callers hand float32 latents — side inputs follow pred's dtype.
+        if g.dtype != pred.dtype:
+            g = g.to(pred.dtype)
+        w = w.to(pred.dtype)
+
         energy = _region_term_torch(pred, g, w, self.dist)
         if ensemble_var is not None:
-            ev = as_t(ensemble_var)
+            ev = as_t(ensemble_var).to(pred.dtype)
             if tuple(ev.shape) != (batch, n_patches, dim):
                 raise ValueError("ensemble_var must be (B, P, d) matching pred_z")
             energy = energy + self.lam * ev.mean(dim=(1, 2))
         if feasibility is not None:
-            feas = as_t(feasibility)
+            feas = as_t(feasibility).to(pred.dtype)
             if feas.dim() != 2 or feas.shape[0] != batch or feas.shape[1] != 3:
                 raise ValueError("feasibility must be (B, 3)")
             energy = energy + self.mu * _feas_penalty_torch(feas)
         if balance is not None:
-            bal = as_t(balance)
+            bal = as_t(balance).to(pred.dtype)
             if bal.shape[0] != batch:
                 raise ValueError("balance must be (B, 1) or (B,)")
             energy = energy + self.nu * _balance_penalty_torch(bal.reshape(-1))

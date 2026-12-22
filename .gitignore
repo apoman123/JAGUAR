@@ -7,6 +7,7 @@ dist/
 
 # uv-managed virtualenv
 .venv/
+.venv-torch/
 
 # experiment outputs (keep the repo clean; large artifacts live on the server)
 outputs/

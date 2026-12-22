@@ -557,7 +557,10 @@ class StageBTrainer(BaseTrainer):
 
         # numpy → torch（WAVE-1：trainer 负责转换）；凍結 encoder 無梯度
         x = torch.from_numpy(frames).to(self.device)
-        x = (x.float() / 255.0).reshape(B * T, 3, frames.shape[2], frames.shape[3])
+        # frames is (B, T, C, H, W) → (B*T, C, H, W)
+        x = (x.float() / 255.0).reshape(
+            B * T, frames.shape[2], frames.shape[3], frames.shape[4]
+        )
         with torch.no_grad():
             z = self.encoder.encode(x)
         z_np = z.detach().cpu().numpy().astype(np.float32).reshape(

@@ -526,13 +526,20 @@ def test_stage_e_run_mock_smoke(tmp_path):
     lines = metrics_path.read_text(encoding="utf-8").strip().splitlines()
     assert len(lines) == 35
     assert json.loads(lines[-1])["event"] == "summary"
-    # checkpoint (torch-free → JSON bundle with the same shape)
+    # checkpoint: torch-free runs write a JSON bundle; torch runs write a
+    # torch.save bundle with the same {"state", "metadata"} shape.
     ckpt = Path(summary["checkpoint"])
     assert ckpt.exists()
-    bundle = json.loads(ckpt.read_text(encoding="utf-8"))
+    fmt = summary["checkpoint_format"]
+    assert fmt in ("json", "torch")
+    if fmt == "json":
+        bundle = json.loads(ckpt.read_text(encoding="utf-8"))
+    else:
+        import torch
+
+        bundle = torch.load(ckpt, map_location="cpu", weights_only=False)
     assert bundle["metadata"]["stage"] == "e"
     assert bundle["state"]["mock"] is True
-    assert summary["checkpoint_format"] in ("json", "torch")
     # §4.13 contract keys present
     for key in ("losses", "checkpoint", "metrics_path"):
         assert key in summary

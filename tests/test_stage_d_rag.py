@@ -431,7 +431,7 @@ def test_infonce_torch_matches_numpy_and_gradients():
     n_np = rng.normal(size=(3, 2, 4, 5))
     tau = 0.1
     want = infonce_loss_np(g_np, p_np, n_np, tau)
-    g = torch.as_tensor(g_np, dtype=torch.float64, requires_grad=True)
+    g = torch.as_tensor(g_np, dtype=torch.float64).requires_grad_(True)
     got = _infonce_loss_torch(g, torch.as_tensor(p_np, dtype=torch.float64),
                               torch.as_tensor(n_np, dtype=torch.float64), tau)
     assert float(got) == pytest.approx(want, abs=1e-9)

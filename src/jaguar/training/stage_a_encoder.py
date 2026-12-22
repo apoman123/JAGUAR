@@ -610,10 +610,10 @@ def train_domain_probe(
     dim = z.shape[1]
     if hidden > 0:
         probe: Any = nn.Sequential(
-            nn.Linear(dim, hidden), nn.GELU(), nn.Linear(hidden, 2)
+            nn.Linear(dim, hidden), nn.GELU(), nn.Linear(hidden, 1)
         )
     else:
-        probe = nn.Linear(dim, 2)
+        probe = nn.Linear(dim, 1)  # single logit — binary BCE target is (N,1)
     opt = torch.optim.AdamW(probe.parameters(), lr=lr)
     loss_fn = nn.BCEWithLogitsLoss()
     history: list[float] = []
@@ -861,12 +861,15 @@ def stage_a_run(cfg: Any, mock: bool = False, **overrides: Any) -> dict:
         adapted = adapter(torch.from_numpy(zr_pooled).float())
         z_robot_adapted = adapted.detach().cpu().numpy().astype(np.float32)
         sep_after = feature_separability_np(z_robot_adapted, z_natural, seed=seed)
-        checkpoint_path = save_checkpoint(
+        # save_checkpoint returns None (fire-and-forget writer) — capture the
+        # path ourselves; the test contract expects summary["checkpoint_path"].
+        save_checkpoint(
             paths["checkpoint"],
             {"adapter": ad["state_dict"]},
             metadata={"stage": "a", "kind": "robot_domain_adapter",
                       "config": cfg2.to_dict()},
         )
+        checkpoint_path = str(paths["checkpoint"])
         adapter_summary = {
             "losses": ad["losses"],
             "rank": sa.adapter_rank,

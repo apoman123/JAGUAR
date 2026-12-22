@@ -700,8 +700,12 @@ class GatedTTA:
         if accepted:
             self.n_accepted += 1
         else:
-            for p, snap in zip(params, snapshot):
-                p.copy_(snap)
+            # Rollback: in-place restore on leaf parameters requires no_grad
+            # (server torch run caught the bare `p.copy_(snap)` raising
+            # "leaf Variable ... in-place operation").
+            with torch.no_grad():
+                for p, snap in zip(params, snapshot):
+                    p.copy_(snap)
         self.n_updates += 1
         return {
             "accepted": bool(accepted),

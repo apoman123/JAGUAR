@@ -259,6 +259,9 @@ def test_inject_lora_freezes_base_and_keeps_output():
             self.a = nn.Linear(4, 4)
             self.b = nn.Sequential(nn.Linear(4, 4), nn.ReLU())
 
+        def forward(self, x):
+            return self.b(self.a(x))
+
     torch.manual_seed(0)
     net = Net()
     x = torch.randn(3, 4)
@@ -285,7 +288,7 @@ def test_inject_lora_freezes_base_and_keeps_output():
 
 def test_inject_lora_idempotent():
     """Re-injection does not double-wrap adapters."""
-    pytest.importorskip("torch")
+    torch = pytest.importorskip("torch")
     import torch.nn as nn
 
     class Net(nn.Module):

@@ -31,8 +31,28 @@ P, D = 4, 3
 
 
 def test_no_torch_dependency():
-    """The SVP metrics module must import without torch (pure numpy)."""
-    assert "torch" not in sys.modules
+    """The eval stack must import with torch blocked (pure-numpy contract).
+
+    Subprocess isolation keeps the check meaningful when torch IS installed
+    (a shared pytest session may legitimately import torch for other tests).
+    """
+    import os
+    import subprocess
+    from pathlib import Path
+
+    repo_root = Path(__file__).resolve().parents[1]
+    env = dict(os.environ)
+    src = str(repo_root / "src")
+    env["PYTHONPATH"] = src + os.pathsep + env.get("PYTHONPATH", "")
+    code = (
+        "import sys; sys.modules['torch'] = None; "
+        "import jaguar.eval; "
+        "assert sys.modules['torch'] is None, 'eval stack imported torch'"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, env=env
+    )
+    assert proc.returncode == 0, proc.stderr
 
 
 # ---------------------------------------------------------------------------

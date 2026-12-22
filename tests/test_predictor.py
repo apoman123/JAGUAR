@@ -292,8 +292,8 @@ def test_multi_step_rollout_loss_weights_and_shape():
 def test_isotropic_gaussian_loss_known_values():
     """NLL = err²/(2σ²) + log σ with a σ floor (LeWAM constraint, §5.2)."""
     pred = torch.ones(1, 2, 1, 3, 4)  # (B, M, K, P, d)
-    target = torch.zeros(1, 1, 1, 3, 4)
-    log_sigma = torch.zeros(1, 1, 1, 3, 4)  # σ = 1 → NLL = 0.5 per element
+    target = torch.zeros(1, 1, 3, 4)  # (B, K, P, d) — module contract (4-dim)
+    log_sigma = torch.zeros(1, 1, 1, 3, 4)  # (B, M'=1, K, P, d); σ = 1 → NLL = 0.5
     loss = isotropic_gaussian_loss(log_sigma, pred, target)
     assert loss.item() == pytest.approx(0.5, abs=1e-6)
     # σ floor: log_sigma = -100 clamps to -5; err = 0 → NLL = -5.
