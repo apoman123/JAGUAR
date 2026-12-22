@@ -1,0 +1,10 @@
+# JAGUAR core dependencies (server: Python 3.10–3.12 recommended).
+# Install:  pip install -r requirements.txt && pip install -e .
+# VLM decomposer extras (LGD stage):  pip install -e ".[vlm]"
+# Dev/test extras:                    pip install -e ".[dev]"
+torch>=2.2
+torchvision>=0.17
+numpy>=1.26
+einops>=0.7
+pyyaml>=6.0
+safetensors>=0.4

@@ -1,0 +1,23 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+
+# uv-managed virtualenv
+.venv/
+
+# experiment outputs (keep the repo clean; large artifacts live on the server)
+outputs/
+results/
+checkpoints/
+*.log
+
+# large artifacts — never commit (download on the server)
+/weights/
+/datasets/
+*.pt
+*.npz
+*.safetensors
+*.ckpt

@@ -1,0 +1,571 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>人形機器人 Loco-Manipulation 領域全survey（2022–2026）</title>
+<style>
+  :root {
+    --ink: #1a2233;
+    --muted: #5b6577;
+    --accent: #0f62fe;
+    --accent-soft: #e8f0fe;
+    --border: #dde3ec;
+    --bg: #f7f9fc;
+    --card: #ffffff;
+    --warn-bg: #fff7e6;
+    --warn-border: #e6a700;
+    --ok: #1e7f4f;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 0;
+    font-family: "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    color: var(--ink); background: var(--bg); line-height: 1.75; font-size: 15.5px;
+  }
+  .wrap { max-width: 1080px; margin: 0 auto; padding: 32px 24px 80px; }
+  header.hero {
+    background: linear-gradient(135deg, #0b1f43 0%, #123a7d 55%, #0f62fe 100%);
+    color: #fff; border-radius: 14px; padding: 40px 36px; margin-bottom: 28px;
+  }
+  header.hero h1 { margin: 0 0 10px; font-size: 30px; line-height: 1.35; }
+  header.hero p.sub { margin: 0; color: #cdd9f2; font-size: 15px; }
+  header.hero .meta { margin-top: 18px; font-size: 13px; color: #a9bde4; }
+  nav.toc {
+    background: var(--card); border: 1px solid var(--border); border-radius: 12px;
+    padding: 20px 24px; margin-bottom: 28px;
+  }
+  nav.toc h2 { margin: 0 0 10px; font-size: 17px; }
+  nav.toc ol { margin: 0; padding-left: 22px; columns: 2; column-gap: 40px; }
+  nav.toc li { margin: 4px 0; break-inside: avoid; }
+  nav.toc a { color: var(--accent); text-decoration: none; }
+  nav.toc a:hover { text-decoration: underline; }
+  section { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 28px 30px; margin-bottom: 26px; }
+  h2.sec { font-size: 22px; margin: 0 0 6px; padding-bottom: 10px; border-bottom: 2px solid var(--accent-soft); }
+  h2.sec .no { color: var(--accent); margin-right: 8px; }
+  h3 { font-size: 17.5px; margin: 26px 0 8px; color: #12305f; }
+  h4 { font-size: 15.5px; margin: 18px 0 6px; }
+  p { margin: 8px 0; }
+  ul, ol { padding-left: 24px; }
+  li { margin: 5px 0; }
+  a { color: var(--accent); }
+  .card {
+    border: 1px solid var(--border); border-left: 4px solid var(--accent);
+    border-radius: 8px; padding: 14px 18px; margin: 14px 0; background: #fbfcff;
+  }
+  .card.jepa { border-left-color: #7c3aed; }
+  .card.ctrl { border-left-color: #0e9f6e; }
+  .card.ind  { border-left-color: #d97706; }
+  .card h4 { margin: 0 0 6px; font-size: 16px; }
+  .tagrow { margin: 2px 0 8px; }
+  .tag {
+    display: inline-block; font-size: 12px; padding: 1px 9px; border-radius: 999px;
+    background: var(--accent-soft); color: #1c4ed8; margin-right: 6px; margin-bottom: 4px;
+  }
+  .tag.green { background: #def7ec; color: #0e7a4d; }
+  .tag.purple { background: #ede9fe; color: #6d28d9; }
+  .tag.orange { background: #ffedd5; color: #c2410c; }
+  .tag.gray { background: #eceff3; color: #4b5563; }
+  table { border-collapse: collapse; width: 100%; margin: 14px 0; font-size: 14px; }
+  th, td { border: 1px solid var(--border); padding: 8px 10px; text-align: left; vertical-align: top; }
+  th { background: #eef2f9; font-weight: 600; }
+  tr:nth-child(even) td { background: #fafbfe; }
+  .callout {
+    background: var(--warn-bg); border: 1px solid var(--warn-border); border-radius: 8px;
+    padding: 12px 16px; margin: 14px 0; font-size: 14px;
+  }
+  .tldr {
+    background: var(--accent-soft); border-radius: 10px; padding: 16px 20px; margin: 14px 0;
+  }
+  .tldr strong { color: #1c3d8f; }
+  code, .arxiv { font-family: "SF Mono", Consolas, monospace; font-size: 13px; background: #f0f3f8; padding: 1px 6px; border-radius: 4px; }
+  .ref-list li { margin: 7px 0; font-size: 14px; }
+  footer { text-align: center; color: var(--muted); font-size: 13px; margin-top: 30px; }
+  .small { font-size: 13px; color: var(--muted); }
+  @media (max-width: 760px) { nav.toc ol { columns: 1; } }
+  @media print { body { background: #fff; } section { border: none; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header class="hero">
+  <h1>人形機器人 Loco-Manipulation 領域完整 Survey</h1>
+  <p class="sub">從全身控制、遠端操作、VLA 基礎模型（π 系列、GR00T 系列、Helix、Gemini Robotics）到 JEPA 世界模型路線 —— 2022–2026 全景整理</p>
+  <div class="meta">整理日期：2026-12-22（CST）｜資訊截止：2026 年 12 月中旬公開資料｜共 10 節、50+ 條重點工作、60+ 個引用連結｜產物路徑：~/JAGUAR/</div>
+</header>
+
+<nav class="toc">
+  <h2>目錄</h2>
+  <ol>
+    <li><a href="#tldr">摘要與領域全景</a></li>
+    <li><a href="#timeline">發展時間軸（2022–2026）</a></li>
+    <li><a href="#ctrl">全身控制與 loco-manipulation 基礎（RL / 控制層）</a></li>
+    <li><a href="#vla">VLA 基礎模型：π 系列（Physical Intelligence）</a></li>
+    <li><a href="#gr00t">VLA/WAM 基礎模型：GR00T 系列與 NVIDIA 生態</a></li>
+    <li><a href="#industry">其他重量級工作：Helix、Gemini Robotics、AgiBot 等</a></li>
+    <li><a href="#humanoid-vla">人形專屬 loco-manipulation VLA 專書</a></li>
+    <li><a href="#jepa">JEPA 世界模型專題（含 AMI Labs 與路線對比）</a></li>
+    <li><a href="#data">資料集、模擬器與評測基準</a></li>
+    <li><a href="#outlook">挑戰、趨勢與推薦閱讀順序</a></li>
+  </ol>
+</nav>
+
+<!-- ============ 1. TLDR ============ -->
+<section id="tldr">
+  <h2 class="sec"><span class="no">1</span>摘要與領域全景</h2>
+  <div class="tldr">
+    <p><strong>一句話總結：</strong>人形 loco-manipulation（移動中操作、全身協調操作）在 2024–2026 間從「模組化控制棧」（RL 全身控制 + 獨立操作策略）快速收斂到「端到端基礎模型」——先由 π0、GR00T N1 確立 VLA 典範，2026 年再由 GR00T 2 / DreamZero 把「世界模型 + 動作生成」（WAM, World-Action Model）推上檯面；與此同時，LeCun 的 JEPA 路線以latent-space 規劃在世界模型競賽中佔有一席之地，並在 2026 年因 AMI Labs 獲 10.3 億美元Seed輪而聲勢大漲。當前的技術主軸是：<strong>大規模異質資料（人類影片 + 手持夾爪 + 機器人遥操作）預訓練、跨具身遷移、RL 自我改進、以及世界模型與策略的融合</strong>。</p>
+  </div>
+
+  <h3>領域四層堆疊（本文組織框架）</h3>
+  <table>
+    <tr><th style="width:18%">層級</th><th style="width:42%">內容</th><th>代表工作</th></tr>
+    <tr><td><strong>硬件與平台</strong></td><td>人形本體、灵巧手、邊緣運算</td><td>Unitree G1/H1、Figure 02/03、Tesla Optimus、1X NEO、Boston Dynamics Atlas、GR-1、Booster T1、Sharpa/Wuji 手、Jetson Thor</td></tr>
+    <tr><td><strong>全身控制層（locomotion &amp; WBC）</strong></td><td>RL 動作追蹤、多模式指令空間、平衡與動態技能</td><td>H2O、OmniH2O、HOVER、BeyondMimic、SONIC、AGILE、ULTRA</td></tr>
+    <tr><td><strong>技能與資料層</strong></td><td>遥操作、動作重定向、模仿學習、大規模資料集</td><td>HumanPlus、AgiBot World、Open X-Embodiment、DROID、Human-1M、GR00T-Dreams/Mimic（合成資料）</td></tr>
+    <tr><td><strong>基礎模型層（VLA / WAM / JEPA-WM）</strong></td><td>視覺-語言-動作模型、世界動作模型、latent 世界模型規劃</td><td>π0→π0.7、GR00T N1→GR00T 2、DreamZero、Helix、Gemini Robotics 2.5、V-JEPA 2 系列、JEPA-WAM</td></tr>
+  </table>
+
+  <h3>兩條路线之爭（理解這個領域的關鍵張力）</h3>
+  <ul>
+    <li><strong>模組化 vs 端到端：</strong>早期做法是「RL 步態控制器 + 上肢操作策略 + 啟發式切換」（例如 HOVER 之前的系統各自訓練單一指令空間）；現在则由 VLA/WAM 直接輸出全身指令，底層 RL 控制器（如 SONIC）退居為「萬能執行器」。ICLR 2026 的 WholeBodyVLA 論文明確指出：既有方法缺乏 manipulation-aware locomotion，把機器人限在有限工作空間，無法做大空間 loco-manipulation。</li>
+    <li><strong>像素生成 vs latent 預測：</strong>一條路線用影片擴散模型「生成」未來像素再推導動作（NVIDIA Cosmos / DreamZero / GR00T 2），計算成本高但物理先驗豐富；另一條是 LeCun 主張的 JEPA——只在表徵空間預測、不重建像素，規劃快兩個數量級（V-JEPA 2-AC 每個動作 16 秒 vs Cosmos 4 分鐘）。2026 年兩者正在融合：π0.7 用世界模型產生 subgoal 影像喂給 VLA；JEPA-WAM 把 JEPA 表徵空間接到 VLA 的動作生成上。</li>
+  </ul>
+</section>
+
+<!-- ============ 2. Timeline ============ -->
+<section id="timeline">
+  <h2 class="sec"><span class="no">2</span>發展時間軸（2022–2026）</h2>
+  <table>
+    <tr><th style="width:14%">時間</th><th style="width:44%">事件</th><th>意義</th></tr>
+    <tr><td>2022</td><td>LeCun 發布 position paper〈A Path Towards Autonomous Machine Intelligence〉，提出 JEPA 藍圖</td><td>世界模型/latent 預測路線的理論起點</td></tr>
+    <tr><td>2023</td><td>I-JEPA（CVPR 2023）；Open X-Embodiment / RT-X</td><td>JEPA 首次大規模驗證；跨具身資料池建立</td></tr>
+    <tr><td>2024 上</td><td>H2O、HumanPlus、OmniH2O</td><td>學習式全身遥操作與人類動作模仿成為可能</td></tr>
+    <tr><td>2024 下</td><td>HOVER（統一神經全身控制器）；π0（flow-matching VLA）</td><td>多模式控制指令空間 + VLA 典範確立</td></tr>
+    <tr><td>2025 上</td><td>Humanoid-VLA（2月）；GR00T N1（3月）；Gemini Robotics（3月）；π0.5（4月）；AgiBot World（IROS 最佳論文）</td><td>人形基礎模型爆发年：開源 VLA、開世界泛化、大規模雙臂人形資料</td></tr>
+    <tr><td>2025 中</td><td>GR00T N1.5（6月）；V-JEPA 2 / V-JEPA 2-AC（6月）</td><td>JEPA 走向機器人規劃：62 小時資料、zero-shot pick-and-place</td></tr>
+    <tr><td>2025 下</td><td>BeyondMimic（8月）；GR00T N1.6/N1.7；π*0.6 + RECAP（11月）；SONIC（11月，Science Robotics）；WholeBodyVLA（12月，ICLR 2026）；JEPA-WM 系統性研究（12月）</td><td>動作追蹤规模化、VLA 開始用 RL 自我改進、latent 規劃路線被系統性驗證</td></tr>
+    <tr><td>2026 上</td><td>DreamZero（2月）；V-JEPA 2.1（3月）；GR00T N2 於 GTC 預告（3月）；Psi0（RSS'26）；ULTRA / AGILE（3月）；π0.7（4月）；AMI Labs 获 10.3 億美元 Seed（3月）；AdaJEPA、JEPA-WAM、RoboJEPA（6–10月）</td><td>WAM（世界動作模型）概念成型；JEPA 成為資本與人才焦點；人形专属 VLA 大量涌現</td></tr>
+    <tr><td>2026 下</td><td>GR00T 2 於 CoRL（11月，Austin）正式发布 + Gemini Robotics 2.5；GR00T 2 權重 12 月開源</td><td>「世界動作模型」成為開放前沿；VLA 無縫控制全人形（feet to fingertips）</td></tr>
+  </table>
+  <div class="callout">注意：NVIDIA 在 GTC 2026 預告時稱「GR00T N2（基於 DreamZero 研究）」，CoRL 2026 正式發表時使用「GR00T 2」名稱且技術白皮書模型與 DreamZero 论文（14B）并不完全相同（GR00T 2 是基於 Cosmos-Predict2.5-2B 的 2B 影片-動作擴散 transformer）。多家媒體將兩者視為同一產品線，但 NVIDIA 官方文本未明確合併命名——引用時請留意。</div>
+</section>
+
+<!-- ============ 3. Control layer ============ -->
+<section id="ctrl">
+  <h2 class="sec"><span class="no">3</span>全身控制與 loco-manipulation 基礎（RL / 控制層）</h2>
+  <p>這一層解決「讓人形机器人站得穩、走得動、动作像人」的問題，是所有上層策略的執行基礎。2024–2026 的演進主線：<strong>單一任務 RL 控制器 → 多模式統一控制器 → 大规模動作追蹤基礎模型 → 與 VLA 無縫接口</strong>。</p>
+
+  <div class="card ctrl">
+    <h4>H2O — Human-to-Humanoid 即時全身遥操作 <span class="arxiv">arXiv:2403.04436</span></h4>
+    <div class="tagrow"><span class="tag green">RL</span><span class="tag">遥操作</span><span class="tag">2024.03</span></div>
+    <p>僅用 RGB 摄影机即實現全尺寸人形的即時全身遥操作（ walking、跳躍、踢球、 Boxing）。核心是「sim-to-data」流程：用 privileged motion imitator 过滤、筛选 Large-scale 重定向動作資料集。RL-based，是學習式全身遥操作的開山之作之一。</p>
+  </div>
+
+  <div class="card ctrl">
+    <h4>OmniH2O — 通用灵巧人形遥操作與自主 <span class="arxiv">arXiv:2406.08858</span></h4>
+    <div class="tagrow"><span class="tag green">RL</span><span class="tag">遥操作</span><span class="tag">灵巧手</span><span class="tag">2024.06</span></div>
+    <p>以「運動學姿勢（kinematic pose）作為通用控制接口」，讓人可透過 VR 眼鏡、口語指令、RGB 摄影机等多種方式控制全尺寸人形（含灵巧手），並過渡到完全自主。與 HOVER 同屬 NVIDIA GEAR/UCSD 一系，並提供 Isaac Lab 訓練 extension。</p>
+  </div>
+
+  <div class="card ctrl">
+    <h4>HumanPlus — 人類影子學習與模仿 <span class="arxiv">arXiv:2406.10454</span></h4>
+    <div class="tagrow"><span class="tag">Stanford</span><span class="tag">模仿學習</span><span class="tag">CoRL 2024</span></div>
+    <p>操作員「影子跟隨」人形机器人收集資料，再用 decoder-only 的 Humanoid Imitation Transformer（HIT，基於 ACT 改造）配合雙眼視覺訓練自主技能（折衣、打包鞋、打「AI」字等）。證明 egocentric 視覺 + 目標姿勢區塊預測可在人形上複製 ALOHA 式模仿學習。</p>
+  </div>
+
+  <div class="card ctrl">
+    <h4>HOVER —  versatile 神經全身控制器 <span class="arxiv">arXiv:2410.21229</span></h4>
+    <div class="tagrow"><span class="tag green">RL</span><span class="tag">統一指令空間</span><span class="tag">NVIDIA/CMU 等</span><span class="tag">2024.10 / IEEE 2025</span></div>
+    <p>問題意識：導航用 root velocity、桌面操作用上肢關節角——傳統做法每個指令空間訓一個策略。HOVER 訓練一個支援 15+ 種控制模式的全能神經控制器（19-DOF 人形），覆蓋絕大多數先前工作的指令空間，並可由文字/語音指令驅動。是「多模式控制器」的代表作，其 Isaac Lab extension 開源。</p>
+  </div>
+
+  <div class="card ctrl">
+    <h4>BeyondMimic — 從動作追蹤到多功能人形控制（guided diffusion） <span class="arxiv">arXiv:2508.08241</span></h4>
+    <div class="tagrow"><span class="tag green">RL</span><span class="tag">擴散策略</span><span class="tag">UC Berkeley（Sreenath / Karen Liu 群體）</span><span class="tag">2025.08</span></div>
+    <p>兩個基石：(1) 高品質動作追蹤框架，把大规模運動學參考轉換為真實硬件上robust、極富動態的動作；(2) 蒸餾 + test-time 可轉向的擴散控制器。在真實硬件上達到 SOTA 動作品質。 SONIC 论文的對比實驗中，BeyondMimic 在 OOD 動作上成功率 81.6%、MPJPE 39.1mm，落後於规模化後的 SONIC。</p>
+  </div>
+
+  <div class="card ctrl">
+    <h4>SONIC — 规模化動作追蹤的人形全身控制基礎模型 <span class="arxiv">arXiv:2511.07820</span> <span class="tag purple">Science Robotics</span></h4>
+    <div class="tagrow"><span class="tag green">RL</span><span class="tag">Scaling</span><span class="tag">NVIDIA GEAR/DAIR</span><span class="tag">2025.11</span></div>
+    <p>論點：動作追蹤是人形控制天然可规模化的任務（密集監督、無需手工 reward 工程）。沿三軸 scaling：网络规模 1.2M→42M 參數、資料 100M+ 幀（700 小時動捕，过滤後 611 小時）、算力 21k GPU 小時。結果：OOD 動作成功率 99.6%（MPJPE-L 23.2mm，比 BeyondMimic 降 41%）；真实world 99.2%。兩個關鍵接口：(1) 即時萬能運動學規劃器（&lt;5ms/步）；(2) <strong>統一 token 空間</strong>——VR 遥操作、人類影片、VLA 模型共用同一策略。</p>
+    <p><strong>與 loco-manipulation 的 directe 關聯：</strong>將 GR00T N1.5 VLA 接到 SONIC 的 token 接口，實現 VLA 驅動的全身 loco-manipulation：機器人走動、蹲下、甚至「用腳踩垃圾桶踏板、單腿平衡時投擲易拉罐」。五個任務平均成功率 75%（apple-to-plate 90%、scrub pickup 95%、踩踏板開蓋 70%、可樂入桶 60%、電鑽搬箱 70%）。這是「上層 VLA 輸出 latent 全身 token、下層 SONIC 以 50Hz 執行」的典範組合。</p>
+  </div>
+
+  <div class="card ctrl">
+    <h4>2026 年的 RL loco-manipulation 新工作</h4>
+    <ul>
+      <li><strong>ULTRA</strong> <span class="arxiv">arXiv:2603.03279</span>：統一多模態控制，從 egocentric 感知實現自主、目標條件的全身 loco-manipulation，在 Unitree G1 上優於只有有限技能的 tracking-only baseline。</li>
+      <li><strong>AGILE</strong> <span class="arxiv">arXiv:2603.20147</span>：人形技能完整 workflow，跨 Unitree G1 與 Booster T1 兩平台驗證 locomotion、restoration、動作模仿、loco-manipulation 五類技能的 sim-to-real；純本體感受 RL 策略可執行最長 30 秒的 parkour 與 loco-manipulation，只用 5 個 reward 項、無課程學習。</li>
+      <li><strong>VLK</strong>（OpenReview qMAfkDMTOy）：從合成監督學習人形 loco-manipulation，在 Isaac Lab 用 13 級課程（從靜止 reaching 到walking + 可變方向目標），G1 真機實現 object-directed navigation 與箱體操作。</li>
+      <li><strong>Gait-Conditioned RL</strong>（ihcr.github.io）：gait-conditioned reward routing 的統一多步態 locomotion，G1 sim-to-real。</li>
+      <li><strong>OmniRetarget</strong>（omniretarget.github.io）：大規模重定向 + RL 資料管線，支撑 30 秒 parkour / loco-manipulation。</li>
+      <li>資源：<strong>awesome-unitree-humanoid-papers</strong>（GitHub eai2-repos，83 篇 2025–2026 Unitree 人形論文 curated list，含 locomotion、manipulation、foundation models）。</li>
+    </ul>
+  </div>
+
+  <div class="card ctrl">
+    <h4>Model-based 路線（MPC / WBC）</h4>
+    <p>綜合 survey <span class="arxiv">arXiv:2501.02116</span>（Georgia Tech IDAR lab，IEEE 收錄，2026.06 更新版）指出：contact planning、MPC、whole-body control 等模型法與 RL/IL、基礎模型、全身觸覺感知各有適用場景；2026 更新版把 locomotion 與 manipulation 視為<strong>耦合的 loco-manipulation 問題</strong>而非分開的堆疊，統一組織成一份 roadmap。这是目前最完整的領域 survey，建議作為第一讀物。</p>
+  </div>
+</section>
+
+<!-- ============ 4. Pi series ============ -->
+<section id="vla">
+  <h2 class="sec"><span class="no">4</span>VLA 基礎模型：π 系列（Physical Intelligence）</h2>
+  <p>Physical Intelligence（π）是generalist robot policy 的風向球。其模型血統：<span class="arxiv">π0（2024.10）→ π0-FAST（2025.01）→ π0.5（2025.04）→ π*0.6 + RECAP（2025.11）→ π0.7（2026.04）</span>。前三个模型開源於 <a href="https://github.com/Physical-Intelligence/openpi">openpi</a>（base checkpoints 預訓練自 10k+ 小時機器人資料）。</p>
+
+  <div class="card">
+    <h4>π0 — 第一個 generalist 策略 <span class="tag">2024.10</span> <span class="tag green">開權重</span></h4>
+    <ul>
+      <li>架構：pretrained VLM backbone（PaliGemma）+ flow-matching「action expert」，從雜訊逐步去噪出連續動作區塊，50Hz 即時輸出。</li>
+      <li>資料：跨 7 個機器人平台、68 個任務的大规模預訓練（另一survey 記為 ~10k 小時、8 種 embodiment）。</li>
+      <li>能力：折衣、收桌面、裝紙箱、雜貨裝袋等長時程灵巧任務，zero-shot 或微調皆可用。</li>
+      <li>連結：<a href="https://www.pi.website/">pi.website</a>、<a href="https://huggingface.co/blog/pi0">HF blog 解析</a>。</li>
+    </ul>
+  </div>
+
+  <div class="card">
+    <h4>π0-FAST — 離散動作 tokenization <span class="tag">2025.01</span> <span class="tag green">開權重</span></h4>
+    <p>FAST（Frequency-space Action Sequence Tokenization）把動作區塊轉為離散 token 後自回歸預測，訓練速度比 diffusion/flow 路線快達 5 倍且效能相當。說服了「動作可以先離散化學習」——這成為後來 π0.5 兩階段訓練的基礎。</p>
+  </div>
+
+  <div class="card">
+    <h4>π0.5 — 開放世界泛化 <span class="arxiv">arXiv:2504.16054</span> <span class="tag">2025.04</span> <span class="tag green">開權重</span></h4>
+    <ul>
+      <li>核心主張：<strong>異質資料 co-training</strong>。訓練樣本混合多機器人資料、web 圖文、物體偵測、高層語義子任務預測與低層動作；流動在家移動的機器人資料僅約 400 小時，第一階段訓練樣本的 97.6% 來自其他来源。</li>
+      <li>兩階段訓練：先用離散 token 學（含語義子任務預測），再掛上 ~300M 參數 action expert 做 flow matching——單模型同時輸出「下一步驟的語言描述」與「連續動作」， hierachical 高層推理與低層控制合一。</li>
+      <li>結果：史上第一個純端到端學習系統在<strong>完全沒見過的新家庭</strong>裡執行清廚房、清 bedroom 等長時程任務（例：「把盤子放水槽」成功率 π0.5 ≈91% vs π0-FAST+Flow ≈55% vs π0 ≈19–41%）。</li>
+    </ul>
+  </div>
+
+  <div class="card">
+    <h4>π*0.6 — RECAP：從經驗中學習的 VLA <span class="arxiv">arXiv:2511.14759</span> <span class="tag">2025.11</span></h4>
+    <ul>
+      <li>RECAP = <strong>R</strong>L with <strong>E</strong>xperience and <strong>C</strong>orrections via <strong>A</strong>dvantage-conditioned <strong>P</strong>olicies：把線上 RL 轉為穩定、可規模化的優勢條件監督學習。</li>
+      <li>三階段：示教資料離線 RL 預訓練 → SFT 適配下游任務 → 真機線上 RL（自主交互經驗 + 人類糾錯）。訓練 value function 解決 credit assignment（失敗的根源可能在很久之前的抓取角度）。</li>
+      <li>意義：VLA 開始「從部署中自我改進」，成功與失敗都變成訓練訊號；RECAP 演算法已開源。這是 2026 年「robot RL post-training」路線的奠基工作之一（GR00T 2 的真機 RL self-improvement 呼應相同方向）。</li>
+    </ul>
+  </div>
+
+  <div class="card">
+    <h4>π0.7 — 可操控（steerable）的 generalist 基礎模型 <span class="arxiv">arXiv:2604.15483</span> <span class="tag">2026.04</span></h4>
+    <ul>
+      <li>7B 參數、跨 7 種 embodiment、50+ 操作任務：訓練任務平均成功率 82.1%、zero-shot 泛化 47.3%；能在未見環境跟随多階段語言指令（多種廚房電器），zero-shot 跨具身（如未見機器人折衣）。</li>
+      <li>關鍵設計：<strong>把 world model 當 subgoal image provider</strong>——視覺未來目標成為 prompt 的一部分，讓 VLA 學習「要達成什麼樣的未來」。這標誌著產業龍頭正式擁抱世界模型，也預示 WAM/JEPA 與 VLA 的融合將是下一階段主軸。</li>
+      <li>連結：<a href="https://www.pi.website/blog/pi07">官方 blog</a>。</li>
+    </ul>
+  </div>
+</section>
+
+<!-- ============ 5. GR00T ============ -->
+<section id="gr00t">
+  <h2 class="sec"><span class="no">5</span>VLA/WAM 基礎模型：GR00T 系列與 NVIDIA 生態</h2>
+
+  <h3>5.1 GR00T N1 → N1.7：開源人形 VLA 的迭代</h3>
+  <div class="card">
+    <h4>GR00T N1 <span class="arxiv">arXiv:2503.14734</span> <span class="tag">2025.03</span> <span class="tag green">開源</span></h4>
+    <ul>
+      <li>world's first open foundation model for generalist humanoid robots；雙系統架構：System 2（視覺語言模組，慢速場景理解）+ System 1（擴散/flow 動作頭，快速執行）。</li>
+      <li>資料金字塔：真機遥操作資料 + 人類影片 + 合成資料（DreamGen 管線生成）。</li>
+    </ul>
+    <h4>GR00T N1.5 / N1.6 / N1.7 <span class="tag">2025.06–2026</span></h4>
+    <ul>
+      <li>N1.5（2025.06）：架構、資料與建模多項改進，在模擬 benchmark 與真機 GR-1 上皆優於 N1；與 SONIC 結合後實現 VLA 驅全身 loco-manipulation（見第 3 節）。</li>
+      <li>N1.6/N1.7：持續迭代，N1.7 為 <a href="https://github.com/NVIDIA/Isaac-GR00T">Isaac-GR00T repo</a> 當前開源版本，cross-embodiment（語言+圖像→操作動作）。DreamZero 論文即以 GR00T N1.6 作為 pretrained VLA baseline。</li>
+    </ul>
+  </div>
+
+  <h3>5.2 DreamZero 與 WAM（World-Action Model）概念</h3>
+  <div class="card">
+    <h4>DreamZero — World Action Models are Zero-shot Policies <span class="arxiv">arXiv:2602.15922</span> <span class="tag">2026.02</span></h4>
+    <ul>
+      <li>WAM 定義：不同於 VLA 直接學「觀察→動作」映射，WAM 同時預測未來世界狀態（影片）與動作，用影片作為世界如何演化的密集表徵，從異質機器人資料學習物理動態。</li>
+      <li>技術：14B 自回歸影片擴散模型 + 模型/系統優化，實現 7Hz 即時閉環控制。</li>
+      <li>結果：新任務/新環境泛化比 SOTA VLA 提升 2 倍以上（AgiBot G1 上平均 task progress 62.2% vs 最佳 pretrained VLA 27.4%）；未見任務（解鞋帶、熨衣、握手等 10 任務）39.5% vs VLA baseline 16.3%。</li>
+      <li>跨具身：只用其他機器人/人類的 video-only 示範 + 10–20 分鐘資料，未見任務效能相對提升 42%+；甚至 30 分鐘 play data 就能少樣本適配新 embodiment 同時保留 zero-shot 泛化。</li>
+      <li>啟示：失敗多來自影片生成誤差而非動作預測——影片骨幹的進步會直接轉化為 WAM 進步。</li>
+    </ul>
+  </div>
+
+  <h3>5.3 GR00T 2（即 GR00T N2 產品線）：開放前沿世界動作模型</h3>
+  <div class="card">
+    <h4>GR00T 2 <span class="tag orange">2026.11 CoRL 发布</span> <span class="tag green">2026.12 開源權重</span> <span class="tag">基於 Cosmos</span></h4>
+    <ul>
+      <li><strong>定位：</strong>open frontier world action model，建於 NVIDIA Cosmos 之上；一個擴散 transformer 同時去噪「未來影片 + 機器人動作區塊」，搭配 per-robot heads 輸出各本體馬達指令。支援平行夾爪、灵巧手、人形。</li>
+      <li><strong>預訓練資料（單一混合）：</strong>402,730 小時人類 egocentric 影片（Human-1M 資料集，其中 100k 小時已在 HuggingFace 開源）＋ 10,184 小時手持 UMI 夾爪示範（2,897 任務）＋ 23,500 小時機器人遥操作（YAM 15,146h、ABC-130k 3,591h、Sharpa 手 2,890h、Wuji 手 1,256h、DROID 350h、Unitree G1 275h）。</li>
+      <li><strong>X-adaptability（emergent）：</strong>只在人類影片或手持/穿戴裝置上見過的任务能轉移到機器人——人類示範→雙五指手機器人潤濕濾紙 65%；手持 UMI 夾爪→YAM 手臂組裝玩具翻斗車 60%；DexUMI 穿戴手→雙手机器人做早餐/劃火柴。</li>
+      <li><strong>快速適配：</strong>50 個未見任務 zero-shot 40% 成功；每任務 5 個示範（&lt;3 分鐘機器人資料）+ 單張 RTX 5090 上 30 分鐘 LoRA 微調 → 95%。</li>
+      <li><strong>灵巧性：</strong>兩隻 22-DoF Sharpa 手組裝 GB300 記憶體模組 85%、玩具卡車 65%（先前模型做不到的任務）。</li>
+      <li><strong>自我改進：</strong>真機 RL 把三個 contact-rich 插入任務提升到 88–96% 成功率。</li>
+      <li><strong>Agentic control：</strong>推理模型透過 WAM API 呼叫 GR00T 2，YAM 連續 100 次組裝中完成 97+ 次，自主復原停滯與錯誤；「visual steering」（推理模型在畫面上標記抓取/放置位置）從 40% 提升到 92%。</li>
+      <li><strong>Benchmark：</strong>RoboCasa365、RoboLab、RoboDojo、MolmoSpaces 四类榜所有 VLA/WAM 模型中前三名，多次奪冠。</li>
+    </ul>
+    <h4>GR00T 2 Lightning — 人形本體上的即時全身 loco-manipulation</h4>
+    <ul>
+      <li>2B 參數小型 joint video-action transformer + 高壓縮影片編碼器；在 Unitree G1 自帶的 Jetson Thor 上每次預測 124ms（最佳化後比 eager BF16 降 66–86% 延遲），約每秒規劃一次 1.6 秒的全身動作 token 區塊。</li>
+      <li>下層由 <strong>SONIC</strong> 全身控制器以 50Hz 執行 latent 全身指令：G1 邊走邊彎腰邊操作——爆米花舀取與奉客 48/48 全過、清桌面 93%。</li>
+      <li>「Think Slow, Move Fast」架構：推理模型選任務、Lightning 想像與規劃、SONIC 轉為关节目標——除推理模型外全部 onboard。</li>
+    </ul>
+  </div>
+
+  <h3>5.4 合成資料生態：DreamGen / GR00T-Dreams / GR00T-Mimic / Cosmos</h3>
+  <div class="card">
+    <ul>
+      <li><strong>Cosmos</strong>：NVIDIA 世界基礎模型（WFM）家族（Predict / Transfer / Reason），是 GR00T 2 與合成資料管線的底座。</li>
+      <li><strong>GR00T-Dreams</strong>（<a href="https://github.com/nvidia/GR00T-dreams">GitHub</a>）：單張圖片 + 語言 prompt → Cosmos Predict-2 生成大量「夢境」2D 影片 → Cosmos Reason 过滤 → 逆運動學抽取 3D 神經軌跡，讓機器人在 unfamiliar 環境學新任務而無需遥操作資料。</li>
+      <li><strong>GR00T-Mimic</strong>：從少量人類示範生成指數級合成操作動作軌跡（Omniverse + Cosmos）。</li>
+      <li><strong>DreamGen</strong>：GR00T N1 論文中的合成資料管線，構成「真機資料 + 人類影片 + 合成資料」金字塔。</li>
+    </ul>
+  </div>
+</section>
+
+<!-- ============ 6. Industry ============ -->
+<section id="industry">
+  <h2 class="sec"><span class="no">6</span>其他重量級工作：Helix、Gemini Robotics、AgiBot 等</h2>
+
+  <div class="card ind">
+    <h4>Figure Helix / Helix 02 <span class="tag orange">Figure AI</span> <span class="tag">2025.02 / 2026.01</span></h4>
+    <p><strong>Helix（2025.02）</strong>：首個全上半身高頻連續控制 VLA，明示「System 1, System 2」架構——S2：7B 開源 VLM @7–9Hz 輸出单一 continuous latent；S1：80M visuomotor transformer @200Hz 輸出 35-DoF 上半身控制；端到端訓練（~500 小時遥操作 + hindsight 語言標註）、双嵌入式 GPU 异步推理。<strong>Helix 02（2026.01.27）</strong>：升級為 <strong>S0/S1/S2 三層</strong>全身 loco-manipulation（Figure 03）——S0：10M 參數 @1kHz 全身控制基礎模型（1,000+ 小時重定向人類動作、200K+ 并行仿真環境、直接 sim-to-real）；S1：@200Hz「all sensors in, all joints out」（頭/掌相機、指尖觸覺、全身本體感 → 全身关节目標，首次依賴 palm camera + 觸覺的神經策略）；S2：慢速語義推理輸出 semantic latents（「走到洗碗機並打開」）。官方語：「pixels to torque」。閉源。連結：<a href="https://www.figure.ai/news/helix">Helix</a>、<a href="https://www.figure.ai/news/helix-02">Helix 02</a>。</p>
+  </div>
+
+  <div class="card ind">
+    <h4>Gemini Robotics 系列 <span class="tag orange">Google DeepMind</span></h4>
+    <ul>
+      <li><strong>Gemini Robotics</strong> <span class="arxiv">arXiv:2503.20020</span>（2025.03）：基於 Gemini 2.0 的機器人模型家族——VLA（直接控制）+ ER（embodied reasoning，視覺語言理解/規劃）。</li>
+      <li><strong>Gemini Robotics 2.5</strong>（2026.11，CoRL 同期）：可控制「任何類型機器人，從雙臂到全人形，feet to fingertips」；200 個任務上驗證，灵巧性、可靠性、學習速度與安全性全面提升。連結：<a href="https://deepmind.google/models/gemini-robotics/">deepmind.google/models/gemini-robotics</a>。</li>
+    </ul>
+  </div>
+
+  <div class="card ind">
+    <h4>Open X-Embodiment / RT-X <span class="arxiv">arXiv:2310.08864</span> <span class="tag">2023.10</span></h4>
+    <p>最大開源真機資料集：60 個資料集、34 個實驗室、22 種 embodiment、1M+ 真機軌跡。RT-X 模型證明跨機器人正迁移。是後續所有 cross-embodiment VLA 的資料基礎（也是 DROID 等資料集的參照系）。</p>
+  </div>
+
+  <div class="card ind">
+    <h4>AgiBot World（GO-1） <span class="arxiv">arXiv:2503.06669</span> <span class="tag green">IROS 2025 獲獎</span></h4>
+    <p>100 台雙臂人形机器人組成的 fleet-scale 平台：大規模、品質可控、人形 embodiment 的開源操作資料集，被稱為具身智慧的「ImageNet 時刻」；配套 generalist policy GO-1（latent action planner）。已成為 VLA 預訓練混合的標準组成。連結：<a href="https://github.com/OpenDriveLab/Agibot-World">GitHub</a>。</p>
+  </div>
+
+  <div class="card ind">
+    <h4>硬件平台備註（2026 狀態）</h4>
+    <p class="small">Tesla Optimus Gen 3（目標 $20–30k 工廠規模）、Figure 03（家庭 + Helix 02）、Boston Dynamics 電動 Atlas（與 Toyota Research 合作 large behavior models）、Unitree G1/H1（研究界事实標準，本 survey 多項工作的驗證平台）、1X NEO（家用）、Agility Digit、Apptronik Apollo、Booster T1。商業部署時間表仍具不確定性，此處僅列研究生態能見度。</p>
+  </div>
+</section>
+
+<!-- ============ 7. Humanoid-specific VLA ============ -->
+<section id="humanoid-vla">
+  <h2 class="sec"><span class="no">7</span>人形專屬 loco-manipulation VLA 專題</h2>
+  <p>通用 VLA（π0、GR00T N1 等）多聚焦桌面操作；「會走路的全身 VLA」是 2025–2026 的獨立分支。核心難題：<strong>如何在維持平衡的同時精準操作（manipulation-aware locomotion）、如何用稀缺的人形遥操作資料獲得丰富 loco-manipulation 知识</strong>。</p>
+
+  <div class="card">
+    <h4>Humanoid-VLA <span class="arxiv">arXiv:2502.14795</span> <span class="tag">2025.02</span></h4>
+    <p>先用「非 egocentric 人類動作資料集 + 文字描述」做 language-motion pre-alignment，讓模型學習通用動作模式與動作語義，再接視覺語言輸入實現通用全身控制。是較早明确 addressing「humanoid 全身 VLA」的工作。</p>
+  </div>
+
+  <div class="card">
+    <h4>WholeBodyVLA <span class="arxiv">arXiv:2512.11047</span> <span class="tag purple">ICLR 2026</span> <span class="tag">OpenDriveLab</span></h4>
+    <ul>
+      <li>問題：既有模組化或端到端方法都缺乏 manipulation-aware locomotion，把機器人限縮在有限工作空間，無法做大空間 loco-manipulation；且 loco-manipulation 資料難以獲取。</li>
+      <li>方法：統一 latent 學習框架，從<strong>無動作標註</strong>的操作影片與 manipulation-aware locomotion 影片學統一 latent actions；設計高效人類資料收集管線扩充資料。</li>
+      <li>運行時：egocentric 圖像 + 語言經 VLM 編碼為 latent action tokens，解碼（~10Hz）為 (i) 雙臂关节動作 + (ii) locomotion 指令；底層 LMO（locomotion-oriented RL 策略）以 50Hz 執行，抗干擾下穩定全身協調。</li>
+      <li>連結：<a href="https://wholebodyvla.github.io/">project page</a>、<a href="https://github.com/OpenDriveLab/WholebodyVLA">GitHub</a>。</li>
+    </ul>
+  </div>
+
+  <div class="card">
+    <h4>Psi0（Ψ0） <span class="tag purple">RSS 2026</span> <span class="tag green">開源</span></h4>
+    <p>開放 VLA，目標是灵巧人形 loco-manipulation：先從大規模人類 egocentric 影片學任務語義與視覺表徵，再用較少真機遥操作資料 post-train 學 embodiment 動態。連結：<a href="https://github.com/physical-superintelligence-lab/Psi0">GitHub</a>。</p>
+  </div>
+
+  <div class="card">
+    <h4>HAF-VLA — Hierarchical Action-Flow VLA</h4>
+    <p>建立在預訓練 flow-matching VLA 之上（继承視覺語言 prefix encoder 與 action expert 權重），用可學習的 stage embeddings 與 cross-stage KV-cache conditioning  adaptation 到人形全身控制。連結：<a href="https://humanoidvla.github.io/">humanoidvla.github.io</a>。</p>
+  </div>
+
+  <div class="card">
+    <h4>組合式路線：GR00T N1.5 + SONIC</h4>
+    <p>如第 3/5 節所述，「VLA 輸出 78 維全身動作（64 維 universal motion token + 14 維手指关节）→ SONIC 50Hz 執行」的階層組合，在 G1 上實現含「腳部操作」（踩踏板、單腿平衡投擲）的全身 loco-manipulation，五任務平均 75%。這條「通用表徵 token 作為 VLA-控制器介面」的路線（SONIC 统一 token 空間）與端到端路線（WholeBodyVLA、GR00T 2 Lightning）是当前兩大主流。</p>
+  </div>
+  <h3>7.5 System 0/1/2（fast/slow、tri-system）架構全景</h3>
+  <p>「快慢系統」已成為人形與 manipulation 領域的主流架構語彙（源自 Kahneman System 1/2）。歸屬澄清：<strong>π0 論文本身未使用 System 1/2 標籤</strong>——其架構是 VLM backbone（PaliGemma）+ 同一 transformer 內的 flow-matching action expert，VLA 生命週期 survey（arXiv:2611.18372）因此将其归为 <em>monolithic</em>（與 RT-2、OpenVLA 並列；對照 dual-system 與 hierarchical 兩类）。PI 生態中明確使用 System 1/2 框架的是 <strong>Hi Robot</strong>（2025.02：π0 = reactive System 1、上層 VLM = deliberative System 2 的 two-level inference）；<strong>π0.5</strong> 把階層內化（先自回歸產生 subtask token、再 flow expert 出動作，「chain-of-thought」式）。真正的三層（S0/S1/S2）代表如下表：</p>
+  <table>
+    <tr><th style="width:20%">工作</th><th style="width:40%">分層與頻率</th><th>備註</th></tr>
+    <tr><td><strong>Figure Helix 02</strong>（2026.01）</td><td>S2 慢速語義推理 → S1 @200Hz「all sensors in, all joints out」→ <strong>S0 @1kHz</strong> 平衡/接触/全身協調（10M 參數、1,000+ 小時重定向人類動作、200K+ 并行仿真）</td><td>目前最接近「完整 tri-system 人形 loco-manipulation」的工業系統（Figure 03）；閉源</td></tr>
+    <tr><td><strong>GR00T N1→N1.7</strong>（2025.03–）</td><td>S2 = VLM（N1.6：Cosmos-Reason-2B variant、native resolution）；S1 = diffusion transformer（N1.6 放大 2x）</td><td>論文明確 dual-system 表述；N1.6 於 G1/YAM/Agibot Genie-1 驗證 loco-manipulation；N1.7 開源（Apache 2.0 代码 / NVIDIA Open Model License 權重）</td></tr>
+    <tr><td><strong>GR00T 2 部署堆疊</strong>（2026.11）</td><td>推理模型（Slow）→ Lightning/Turbo WAM @124ms（Jetson AGX Thor）→ SONIC @50Hz（獨立 Jetson Orin NX）</td><td>Jim Fan（CoRL 2026）："You need to own System 1"</td></tr>
+    <tr><td>Figure Helix（2025.02）</td><td>S2：7B VLM @7–9Hz → latent；S1：80M @200Hz（35-DoF 上半身）</td><td>端到端訓練、~500h 資料、异步双 GPU</td></tr>
+    <tr><td>Fast-in-Slow（NeurIPS 2025）</td><td>S1 <em>嵌入</em> S2（部分參數共享）、异步频率比 1:n、S1 加 3D point cloud</td><td>10 任務 69%（+8% CogACT、+14% π0）；chunk=8 時 117.7Hz</td></tr>
+    <tr><td>Hume（arXiv:2505.21432）</td><td>S2 = value-guided thinking（value-query head 取樣+揀選）@低頻；S1 = reactive visuomotor + cascaded denoising</td><td>「先想後動」的 value 導变體</td></tr>
+    <tr><td>Video2Act（arXiv:2512.03044）</td><td>S2 = 影片擴散模型（運動感知條件）@低頻；S1 = DiT 動作頭@高頻</td><td>+7.7% 模擬 / +21.7% 真機 vs SOTA</td></tr>
+    <tr><td>DualVLN（ICLR 2026）/ OpenHelix（arXiv:2505.03912）</td><td>導航域 dual-system（S2 VLM @2Hz / S1 DiT @30Hz）；開源 dual-system VLA + 實證比較</td><td>fast/slow 解耦的域外佐證與設計取捨参考</td></tr>
+    <tr><td><strong>SuperServo</strong>（arXiv:2612.28275, 2026.12）</td><td>S2 基礎模型直接規劃 timed 3D waypoints（無獨立 S1）；<strong>S0 精確軌跡追蹤 @500Hz</strong></td><td>論題「Precise System 0 empowers System 2」：執行越准→S2 可规划更遠；任務時間 −75%、抗 10N 扰动（作者詮釋、非普遍定律）</td></tr>
+    <tr><td>Curr-0（Current Robotics, 2026.06）</td><td>Tri-System 人形基礎模型（unify locomotion + dexterous manipulation）</td><td>單一媒體来源，待官方技術報告</td></tr>
+  </table>
+  <p class="small">频率阶梯：S2 层 ~0.5–9Hz｜S1 层 ~22–200Hz｜S0 层 50Hz–1kHz。中文產業圈亦已流通「System 0」一詞（Baike 條目：三層架構最底層、类比「小脑」、指全身運動基礎模型）。對研究提案的含義：三層架構已是工業共識，novelty 不在「有無三層」，而在<strong>層间流什麼</strong>（雙向可行性反饋、可验证的 latent 目標鏈、後果預測）——參見 JAGUAR proposal §2.6。</p>
+  <p class="small"><strong>此家族工作的共性弱點</strong>（詳見 proposal §2.7）：① S0 接口普遍單向（可行性/平衡不上行）；② S1 多為反應式（無後果預測），或後果預測靠像素影片生成（貴、失敗在生成端）；③ S2 目標不可验证（單 latent／語言／pixel waypoint）；④ 測試時凍結部署（全無 TTA）；⑤ 自我改進靠任務獎勵或 critic。JAGUAR 的定位：三層已不新颖，<strong>novelty 在層间流什麼</strong>——可验证的 latent 目標鏈（N1）、latent 後果驗證（N2/N3）、雙向可行性接口（N5）、門控 TTA（N4）、能量塑形優勢自我改進（N6）。</p>
+</section>
+
+<!-- ============ 8. JEPA ============ -->
+<section id="jepa">
+  <h2 class="sec"><span class="no">8</span>JEPA 世界模型專題</h2>
+  <p>JEPA（Joint-Embedding Predictive Architecture）由 LeCun 在 2022 年 position paper〈A Path Towards Autonomous Machine Intelligence〉中提出：智能系統需要世界模型，而世界模型應在<strong>表徵空間（latent space）而非像素空間</strong>做預測——因為生成所有感官細節浪費容量在不可預測/無關的low-level 細節上。2026 年這條路線因 V-JEPA 2 系列、Meta FAIR 的系統性研究、以及 LeCun 创辦 AMI Labs（10.3 億美元 Seed）而成為機器人領域最.hot 的典範之一。</p>
+
+  <h3>8.1 JEPA 家族演進</h3>
+  <table>
+    <tr><th style="width:16%">模型</th><th style="width:12%">時間</th><th>重點</th></tr>
+    <tr><td>I-JEPA <span class="arxiv">2301.08243</span></td><td>CVPR 2023</td><td>影像版 JEPA：從單一 context block 預測同圖多個 target block 的表徵（非生成、loss 在 embedding 空間）；EMA target encoder 防止塌縮；ViT-H/14 在 16 張 A100 上 72 小時完成 ImageNet 訓練，linear probe 優於無增强方法（CIFAR100 87.5）。</td></tr>
+    <tr><td>V-JEPA</td><td>2024</td><td>延伸到影片：遮罩時段預測，學時域動態表徵（Meta <a href="https://ai.meta.com/research/vjepa/">research page</a>）。</td></tr>
+    <tr><td><strong>V-JEPA 2</strong> <span class="arxiv">2506.09985</span></td><td>2025.06</td><td>1M+ 小時網路影片預訓練的世界模型。理解：SSv2 77.3 top-1；預測：Epic-Kitchens-100 動作預期 39.7 recall@5（SOTA）；與 LLM 對齊後 8B 規模影片問答 SOTA（PerceptionTest 84.0、TempCompass 76.9）。</td></tr>
+    <tr><td><strong>V-JEPA 2-AC</strong></td><td>2025.06</td><td>在凍結 V-JEPA 2 編碼器上，用 Droid 資料集 &lt;62 小時無標註机器人影片後訓練的 action-conditioned 世界模型；以 CEM 在 latent 空間做 MPC 規劃（目標=image goal），<strong>zero-shot</strong> 部署到兩個不同實驗室的 Franka 手臂：reach &lt;4cm 誤差、grasp/pick-and-place 成功率 65–80%（cup pick-place 80%、box 65%），優於 Octo 與 Cosmos 規劃。每個動作規劃 16 秒（Cosmos 需 4 分鐘）。限制：相機位置敏感、長時程誤差累積、僅支援影像目標。</td></tr>
+    <tr><td><strong>V-JEPA 2.1</strong> <span class="arxiv">2603.14482</span></td><td>2026.03</td><td>Unlocking dense features：同時捕捉全域動態與局部空間細節；可為 action-conditioned world model 提供骨幹，zero-shot 机器人操作 + 導航。LeWAM 等后续工作直接用其 as frozen backbone。</td></tr>
+  </table>
+
+  <h3>8.2 JEPA 世界模型的系統性研究與新變體（2025Q4–2026）</h3>
+
+  <div class="card jepa">
+    <h4>What Drives Success in Physical Planning with JEPA World Models? <span class="arxiv">2512.24497</span> <span class="tag purple">Meta FAIR + INRIA + ENS + NYU（LeCun 合著）</span></h4>
+    <ul>
+      <li>把這類方法形式化為 <strong>JEPA-WM</strong> 家族（凍結視覺編碼器 + 淺層本體感受編碼器 + 動作編碼器 + predictor），系統性消融：架構、訓練目標、規劃演算法。</li>
+      <li>關鍵發現：本體感受輸入有幫助；multi-step rollout loss 優於單步；視覺編碼器選擇重要（真實感資料用 DINOv3 優於影片編碼器——具备 fine segmentation 能力的編碼器更適合操作）；AdaLN 動作條件注入平均最佳；context 窗 W=3 足夠、過長反而差；規劃器以 CEM-L2 最穩，梯度法在 contact-rich 任務會卡 local minima；<strong>模型規模在模擬中無明顯增益，但在真實資料（DROID、Robocasa）上 encoder/ predictor 越大越好</strong>。</li>
+      <li>其最佳組合在 Metaworld、Robocasa、DROID 上超越 DINO-WM 與 V-JEPA-2-AC。程式碼/檢查點開源：<a href="https://github.com/facebookresearch/jepa-wms">facebookresearch/jepa-wms</a>。</li>
+    </ul>
+  </div>
+
+  <div class="card jepa">
+    <h4>AdaJEPA — 自適應 latent 世界模型 <span class="arxiv">2606.32026</span> <span class="tag purple">NYU + AMI Labs（LeCun 合著）</span></h4>
+    <p>針對「世界模型測試時凍結、分佈移動時規劃失敗」的問題：在 MPC 閉環內做 test-time adaptation——執行第一個動作區塊後，用觀察到的狀態轉移作為自我監督訊號更新模型再規劃；每個重規劃步只需一步梯度即可显著提升 goal-reaching 成功率。</p>
+  </div>
+
+  <div class="card jepa">
+    <h4>LeWAM — 端到端 JEPA 控制 <span class="arxiv">2610.12818</span></h4>
+    <ul>
+      <li>現行 JEPA 管線先學表徵/動態、再外加策略或求解器；LeWAM 把「下一 latent 狀態預測」與「動作 flow matching」联合訓練，加上 isotropic Gaussian latent 約束——單一模型同時支持直接策略執行與取樣動作評估式規劃。</li>
+      <li>結果：contact-rich 任務成功率 28.6%→89.7%，長時程任務 10.9%→46.2%，規劃快 32.3 倍。真機三任務（Pick&Place T、Push-T、Tape Stack）與 Diffusion Policy、π0.5 相當，但每個 action chunk 只需 270 GFLOPs vs π0.5 的 3,604 GFLOPs（<strong>13.3 倍運算效率</strong>）。</li>
+    </ul>
+  </div>
+
+  <div class="card jepa">
+    <h4>JEPA-WAM — 把 JEPA 表徵空間接進 VLA/WAM <span class="arxiv">2608.09381</span>、<span class="arxiv">2608.10780</span></h4>
+    <ul>
+      <li>版本一：在預訓練 V-JEPA 空間中建 latent WAM，共享 predictor 耦合作用轉移預測與連續動作生成；LIBERO-Plus 上 79.2%（無大規模机器人策略預訓練的最佳結果），套用到 π0.5 實例達 86.3%（總榜最佳）；RoboTwin 2.0 與真機雙臂操作驗證泛化。</li>
+      <li>版本二（stage-level）：区分「短時物理未來」與「stage-level 語義未來」，用 Stage-JEPA（目標條件、凍結 V-JEPA2 編碼器）預測下一階段 latent 目標；RoboTwin 2.0 五十任務 90.25% 總成功率。</li>
+      <li>意義：JEPA 與 VLA 不再是兩條路——JEPA 提供物理一致的 latent 結構化監督，直接塑造動作骨幹的表徵。</li>
+    </ul>
+  </div>
+
+  <div class="card jepa">
+    <h4>RoboJEPA <span class="arxiv">2610.10515</span> 與相關家族</h4>
+    <p>RoboJEPA: Scaling Robotic Latent World Models 把 JEPA 式 latent 世界模型推向机器人資料的规模化。家族中其他重要成员：DINO-WM（Zhou et al. 2024，DINOv2 表徵上的世界模型）、PLDM（Sobal et al. 2025）、LeWM（Maes et al. 2026）——均為 LeWAM/JEPA-WM 論文中的對比基準。</p>
+  </div>
+
+  <div class="card jepa">
+    <h4>AMI Labs（Advanced Machine Intelligence）——JEPA 的資本化 <span class="tag orange">2026.03</span></h4>
+    <p>LeCun 離開 Meta 後创辦，主張「world-model-based AI 理解真實世界」，反對以 LLM 為中心的取徑（<a href="https://www.technologyreview.com/">MIT Tech Review</a> 2026.01 专题）。2026 年 3 月 10 日获 <strong>10.3 億美元 Seed 輪、估值 35 億美元+</strong>（TechCrunch / Wired），目標工業與實體世界應用。AdaJEPA 等论文已挂名 AMI Labs。這使 JEPA 從 Meta 內部研究路線變成獨立產業力量。</p>
+  </div>
+
+  <h3>8.3 路線對比：JEPA（latent）vs 影片生成 WAM（pixel）vs 混合</h3>
+  <table>
+    <tr><th style="width:16%">面向</th><th>JEPA-WM（latent 預測）</th><th>影片生成 WAM（pixel）</th><th>混合路線</th></tr>
+    <tr><td>代表</td><td>V-JEPA 2-AC、JEPA-WM*、AdaJEPA、LeWAM</td><td>Cosmos、DreamZero、GR00T 2、GR00T-Dreams</td><td>π0.7（WM 供 subgoal 影像）、JEPA-WAM（V-JEPA 空間 + 動作生成）、SONIC+GR00T N1.5（token 介面）</td></tr>
+    <tr><td>預測目標</td><td>表徵空間，不重建像素</td><td>未來影片像素 + 動作联合去噪</td><td>視任務而定</td></tr>
+    <tr><td>規劃速度</td><td>快（V-JEPA 2-AC：16 秒/動作；LeWAM 快 32×）</td><td>慢（Cosmos：4 分鐘/動作）</td><td>中等</td></tr>
+    <tr><td>物理先驗</td><td>來自大規模影片自監督表徵</td><td>影片擴散模型直接學動態，先驗豐富但生成成本高</td><td>互補</td></tr>
+    <tr><td>可解釋性/除錯</td><td>latent 能量landscape 可視覺化（V-JEPA 2-AC 展示其平滑局部凸）</td><td>可直接看生成的影片判斷失敗原因</td><td>—</td></tr>
+    <tr><td>目前成熟度</td><td>桌面級操作/導航 zero-shot 已驗證；長時程與語言目標是短板</td><td>大規模預訓練 + 真機 RL 已_showcase_（GR00T 2）；onboard 即時性靠 Lightning 類小模型突破</td><td>2026 年產業主流方向</td></tr>
+  </table>
+  <p class="small">備註：世界模型「誰will贏」尚無定論。JEPA-WM 系統性研究（2512.24497）也提醒：模擬環境中模型規模不帶來增益、編碼器選擇（DINO 系列）有時比影片編碼器更適合操作任務——latent 路線的優勢與陷阱都 ainda 在量化中。</p>
+</section>
+
+<!-- ============ 9. Data & benchmarks ============ -->
+<section id="data">
+  <h2 class="sec"><span class="no">9</span>資料集、模擬器與評測基準</h2>
+
+  <h3>9.1 大規模資料集</h3>
+  <table>
+    <tr><th style="width:22%">資料集</th><th style="width:16%">規模</th><th>備註</th></tr>
+    <tr><td>Open X-Embodiment <span class="arxiv">2310.08864</span></td><td>1M+ 軌跡、22 embodiments、60 資料集</td><td>跨機構池化，統一格式；LeRobot 有 collection 整合</td></tr>
+    <tr><td>DROID</td><td>Franka 桌面遥操作影片</td><td>V-JEPA 2-AC 用其中 &lt;62h；GR00T 2 預訓練用 350h</td></tr>
+    <tr><td>AgiBot World <span class="arxiv">2503.06669</span></td><td>100 台雙臂人形 fleet-scale</td><td>IROS 2025 獲獎；配套 GO-1；VLA 預訓練標準mix</td></tr>
+    <tr><td>Human-1M（NVIDIA）</td><td>402,730 小時人類 egocentric 影片</td><td>GR00T 2 預訓練主力；100k 小時開源於 HuggingFace（Human-1M-100K）</td></tr>
+    <tr><td>UMI 手持夾爪示範</td><td>10,184 小時、2,897 任務</td><td>GR00T 2 混合資料的中介具身桥樑</td></tr>
+    <tr><td>動作捕捉資料（AMASS/LaFAN/PHUMA 等）</td><td>SONIC：700h 動捕、100M+ 幀</td><td>經 GMR/PyRoki 重定向到 G1；PHUMA 為影片姿勢估計聚合（68k motions），用于 OOD 測試</td></tr>
+  </table>
+
+  <h3>9.2 模擬器與工具鏈</h3>
+  <ul>
+    <li><strong>Isaac Lab</strong>（NVIDIA）：人形 RL 训练事实標準；HOVER/OmniH2O 訓練 extension 開源；AGILE、VLK 等工作使用。</li>
+    <li><strong>MuJoCo</strong>：動作追蹤評測（SONIC 對比實驗統一在 MuJoCo 下重測 baseline）。</li>
+    <li><strong>Omniverse / Cosmos</strong>：合成資料生成（GR00T-Dreams、GR00T-Mimic）。</li>
+    <li><strong>openpi</strong>、<strong>Isaac-GR00T</strong>、<strong>facebookresearch/vjepa2</strong>、<strong>facebookresearch/jepa-wms</strong>：模型碼與檢查點入口。</li>
+  </ul>
+
+  <h3>9.3 評測基準</h3>
+  <ul>
+    <li><strong>機器人策略榜：</strong>RoboCasa365、RoboLab、RoboDojo、MolmoSpaces（GR00T 2 在四類榜前三）；LIBERO / LIBERO-Plus（JEPA-WAM 等）；RoboTwin 2.0（JEPA-WAM stage 版 90.25%）。</li>
+    <li><strong>世界模型/影片理解榜：</strong>Something-Something v2、Epic-Kitchens-100（動作預期）、PerceptionTest、TempCompass（V-JEPA 2 系列）；Meta 另發布物理推理 world model benchmarks。</li>
+    <li><strong>人形 loco-manipulation 真機任務：</strong>尚無統一標準——SONIC 五任務、GR00T 2 Lightning 爆米花/清桌面、WholeBodyVLA 大空間任務、ULTRA goal-conditioned 任務各自定義；這是領域評測碎片化的明顯缺口。</li>
+  </ul>
+</section>
+
+<!-- ============ 10. Outlook ============ -->
+<section id="outlook">
+  <h2 class="sec"><span class="no">10</span>挑戰、趨勢與推薦閱讀順序</h2>
+
+  <h3>10.1 未解挑戰</h3>
+  <ul>
+    <li><strong>Manipulation-aware locomotion：</strong>大空間、邊走邊做、腳部操作（踩踏板、單腿平衡）仍只有初步驗證（SONIC 60–70%）；WholeBodyVLA 指出既有方法把工作空間限縮的根本原因。</li>
+    <li><strong>長時程規劃：</strong>latent 世界模型自回歸誤差累積 + 搜索空間指數膨脹；JEPA 目前需要 subgoal 影像，語言目標的 latent 規劃仍是.open problem。</li>
+    <li><strong>人形遥操作資料稀缺：</strong>GR00T 2 的 G1 遥操作仅 275h——人類影片/手持裝置迁移（X-adaptability）是關鍵解方，但 transfer 可靠性未完全量化。</li>
+    <li><strong>Onboard 即時性：</strong>影片-動作联合模型的計算代價高；Lightning 靠小模型 + 高壓縮編碼 + 推理最佳化（延遲降 66–86%）才達 124ms onboard——「大模型訓練、小模型部署」的蒸餾管線值得關注。</li>
+    <li><strong>安全與評估標準化：</strong>真機 RL（RECAP、GR00T 2 self-improvement）的探索安全性；loco-manipulation 缺乏統一真機 benchmark。</li>
+    <li><strong>Sim-to-real 腳部接觸：</strong>SONIC 報告真實worldsim-to-real gap 在腳部最大（53.7mm vs 29.0mm MPJPE）——精確足部_placement_ 仍是瓶頸。</li>
+  </ul>
+
+  <h3>10.2 2026–2027 趨勢判断（本文觀點，非事實陳述）</h3>
+  <ul>
+    <li><strong>融合無可避免：</strong>VLA 語義泛化 + WAM/JEPA 物理動態預測 + RL 部署自我改進，三者會持續交纏（π0.7 已用 WM 做 subgoal、JEPA-WAM 已把 JEPA 表徵接進 VLA、GR00T 2 已上真機 RL）。</li>
+    <li><strong>人類影片是最大未開發資料寶藏：</strong>Human-1M 類 egocentric 資料 + 手持夹爪中介具身，讓「只看不動」變成可规模化的技能 acquisition。</li>
+    <li><strong>控制層基础模型化：</strong>SONIC 证明 motion tracking 可 scaling 且 Emergent 泛化到未見動作；「萬能 token 空間」會繼續成為 VLA 與全身控制器的標準介面。</li>
+    <li><strong>JEPA 的勝負手：</strong>能否補上長時程規劃、語言條件規劃與大規模真機驗證；AMI Labs 的資金與人才密度使這條路線短期內不會停。</li>
+  </ul>
+
+  <h3>10.3 推薦閱讀順序</h3>
+  <ol>
+    <li>領域全景：<span class="arxiv">2501.02116</span> Humanoid Locomotion and Manipulation survey（控制/規劃/學習統一 roadmap）。</li>
+    <li>控制層經典：HOVER <span class="arxiv">2410.21229</span> → SONIC <span class="arxiv">2511.07820</span>（從多模式控制器到规模化基础）。</li>
+    <li>VLA 主線：π0.5 <span class="arxiv">2504.16054</span> → π*0.6 RECAP <span class="arxiv">2511.14759</span> → π0.7 <span class="arxiv">2604.15483</span>。</li>
+    <li>NVIDIA 生態：GR00T N1 <span class="arxiv">2503.14734</span> → DreamZero <span class="arxiv">2602.15922</span> → GR00T 2 技術頁（research.nvidia.com/labs/gear/gr00t-2）。</li>
+    <li>人形专属 loco-manipulation：WholeBodyVLA <span class="arxiv">2512.11047</span>、Humanoid-VLA <span class="arxiv">2502.14795</span>。</li>
+    <li>JEPA：V-JEPA 2 <span class="arxiv">2506.09985</span> → JEPA-WM 系統研究 <span class="arxiv">2512.24497</span> → LeWAM <span class="arxiv">2610.12818</span> / JEPA-WAM <span class="arxiv">2608.09381</span>。</li>
+    <li>資料：AgiBot World <span class="arxiv">2503.06669</span>、Open X-Embodiment <span class="arxiv">2310.08864</span>。</li>
+  </ol>
+
+  <h3>10.4 參考連結彙總</h3>
+  <ul class="ref-list">
+    <li><a href="https://arxiv.org/abs/2501.02116">Humanoid Locomotion and Manipulation: Current Progress and Challenges（survey, 2501.02116）</a>；<a href="https://lab-idar.gatech.edu/wp-content/uploads/2025/01/Survey_of_Humanoid_Loco_manipulation.pdf">PDF（Georgia Tech IDAR）</a></li>
+    <li><a href="https://arxiv.org/abs/2403.04436">H2O</a> ｜ <a href="https://arxiv.org/abs/2406.08858">OmniH2O</a> ｜ <a href="https://arxiv.org/abs/2406.10454">HumanPlus</a> ｜ <a href="https://arxiv.org/abs/2410.21229">HOVER</a> ｜ <a href="https://hover-versatile-humanoid.github.io/">HOVER project</a></li>
+    <li><a href="https://arxiv.org/abs/2508.08241">BeyondMimic</a> ｜ <a href="https://arxiv.org/abs/2511.07820">SONIC</a> ｜ <a href="https://nvlabs.github.io/GEAR-SONIC/">SONIC project</a></li>
+    <li><a href="https://arxiv.org/abs/2603.03279">ULTRA</a> ｜ <a href="https://arxiv.org/abs/2603.20147">AGILE</a> ｜ <a href="https://github.com/eai2-repos/awesome-unitree-humanoid-papers">awesome-unitree-humanoid-papers</a></li>
+    <li><a href="https://github.com/Physical-Intelligence/openpi">openpi（π0/π0-FAST/π0.5 開源）</a> ｜ <a href="https://www.pi.website/blog/pi0">π0 blog</a> ｜ <a href="https://arxiv.org/abs/2504.16054">π0.5</a> ｜ <a href="https://arxiv.org/abs/2511.14759">π*0.6 / RECAP</a> ｜ <a href="https://arxiv.org/abs/2604.15483">π0.7</a> ｜ <a href="https://www.pi.website/blog/pi07">π0.7 blog</a></li>
+    <li><a href="https://arxiv.org/abs/2503.14734">GR00T N1</a> ｜ <a href="https://research.nvidia.com/labs/gear/gr00t-n1_5/">GR00T N1.5</a> ｜ <a href="https://github.com/NVIDIA/Isaac-GR00T">Isaac-GR00T（N1.7）</a> ｜ <a href="https://research.nvidia.com/labs/gear/gr00t-2/">GR00T 2 技術頁</a> ｜ <a href="https://arxiv.org/abs/2602.15922">DreamZero</a> ｜ <a href="https://github.com/nvidia/GR00T-dreams">GR00T-Dreams</a> ｜ <a href="https://blogs.nvidia.com/blog/robotics-simulation-advancements-corl/">NVIDIA CoRL 2026 blog</a></li>
+    <li><a href="https://www.figure.ai/news/helix">Figure Helix</a> ｜ <a href="https://deepmind.google/models/gemini-robotics/">Gemini Robotics</a> ｜ <a href="https://arxiv.org/abs/2503.20020">Gemini Robotics 論文</a></li>
+    <li><a href="https://robotics-transformer-x.github.io/">Open X-Embodiment</a> ｜ <a href="https://github.com/OpenDriveLab/Agibot-World">AgiBot World</a> ｜ <a href="https://arxiv.org/abs/2503.06669">AgiBot World 論文</a></li>
+    <li><a href="https://arxiv.org/abs/2502.14795">Humanoid-VLA</a> ｜ <a href="https://arxiv.org/abs/2512.11047">WholeBodyVLA</a> ｜ <a href="https://github.com/OpenDriveLab/WholebodyVLA">WholeBodyVLA code</a> ｜ <a href="https://github.com/physical-superintelligence-lab/Psi0">Psi0</a> ｜ <a href="https://humanoidvla.github.io/">HAF-VLA</a></li>
+    <li><a href="https://arxiv.org/abs/2301.08243">I-JEPA</a> ｜ <a href="https://ai.meta.com/research/vjepa/">V-JEPA 官方頁</a> ｜ <a href="https://arxiv.org/abs/2506.09985">V-JEPA 2</a> ｜ <a href="https://ai.meta.com/blog/v-jepa-2-world-model-benchmarks/">V-JEPA 2 blog</a> ｜ <a href="https://github.com/facebookresearch/vjepa2">vjepa2 code</a></li>
+    <li><a href="https://arxiv.org/html/2603.14482v1">V-JEPA 2.1</a> ｜ <a href="https://arxiv.org/abs/2512.24497">JEPA-WM 系統研究</a> ｜ <a href="https://github.com/facebookresearch/jepa-wms">jepa-wms code</a> ｜ <a href="https://arxiv.org/pdf/2606.32026v1">AdaJEPA</a> ｜ <a href="https://arxiv.org/abs/2610.12818">LeWAM</a> ｜ <a href="https://arxiv.org/abs/2608.09381">JEPA-WAM</a> ｜ <a href="https://arxiv.org/html/2608.10780v1">JEPA-WAM (stage-level)</a> ｜ <a href="https://arxiv.org/abs/2610.10515">RoboJEPA</a></li>
+    <li><a href="https://worldsensetech.com/en/articles/2026-09-02-jepa-deep-dive/">JEPA 技術路線 deep dive（I-JEPA→V-JEPA 2-AC）</a> ｜ <a href="https://www.datacamp.com/blog/jepa-architecture-explained">JEPA 架構 explained</a></li>
+    <li><strong>System 0/1/2 架構</strong>：<a href="https://www.figure.ai/news/helix-02">Helix 02（S0/S1/S2）</a> ｜ <a href="https://www.pi.website/research/hirobot">Hi Robot（π0=System 1）</a> ｜ <a href="https://arxiv.org/abs/2410.24164">π0</a> ｜ <a href="https://fast-in-slow.github.io/">Fast-in-Slow</a> ｜ <a href="https://arxiv.org/abs/2505.21432">Hume</a> ｜ <a href="https://arxiv.org/abs/2512.03044">Video2Act</a> ｜ <a href="https://arxiv.org/abs/2505.03912">OpenHelix</a> ｜ <a href="https://arxiv.org/abs/2612.28275">SuperServo</a> ｜ <a href="https://arxiv.org/abs/2611.18372">VLA Life-Cycle Survey</a></li>
+  </ul>
+</section>
+
+<footer>
+  <p>由 Jarvis（研究代理）整理 ｜ 生成於 2026-12-22 ｜ 信息截止：2026 年 12 月中旬之公開網頁與 arXiv 資料<br>
+  所有數據與主張均來自上述連結来源；標註「本文觀點/判断」处為分析性意見。GR00T N2 與 GR00T 2 之命名對應、以及部分 2026 年工作之細節，建議以官方技術報告為準。</p>
+</footer>
+
+</div>
+</body>
+</html>
