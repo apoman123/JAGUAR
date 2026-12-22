@@ -40,20 +40,10 @@ TORCH_MODULES = [
     "jaguar.representation.encoders",
     "jaguar.representation.dinov3_backup",
     "jaguar.models.predictor",
-    "jaguar.models.energy",
     "jaguar.models.flow_policy",
     "jaguar.models.lgf",
     "jaguar.models.discriminator",
     "jaguar.models.heads",
-    "jaguar.tta.gated_tta",
-    "jaguar.tta.advantage_distill",
-    "jaguar.training.common",
-    "jaguar.training.stage_a_encoder",
-    "jaguar.training.stage_b_latent_actions",
-    "jaguar.training.stage_c_j1",
-    "jaguar.training.stage_d_lgd",
-    "jaguar.training.stage_d_rag",
-    "jaguar.training.stage_e_self_improve",
 ]
 NUMPY_MODULES = [
     "jaguar.config",
@@ -63,9 +53,19 @@ NUMPY_MODULES = [
     "jaguar.data.locoman_dataset",
     "jaguar.data.human_video",
     "jaguar.data.stage_s",
+    "jaguar.models.energy",
     "jaguar.planner.cem",
     "jaguar.planner.adaptive_planner",
     "jaguar.planner.verify_repair",
+    "jaguar.tta.gated_tta",
+    "jaguar.tta.advantage_distill",
+    "jaguar.training.common",
+    "jaguar.training.stage_a_encoder",
+    "jaguar.training.stage_b_latent_actions",
+    "jaguar.training.stage_c_j1",
+    "jaguar.training.stage_d_lgd",
+    "jaguar.training.stage_d_rag",
+    "jaguar.training.stage_e_self_improve",
     "jaguar.eval.svp_metrics",
     "jaguar.eval.stage_v",
     "jaguar.eval.locoman_harness",
@@ -239,6 +239,27 @@ def _np_dataset():
     sample = ds[0]
     assert sample["image"].shape[0] == 3 and sample["action"].shape[1] in (78, 66)
     return "PASS", f"{len(ds)} synthetic samples"
+
+
+@check("numpy", "locoman harness: 720-trial enumeration")
+def _np_harness():
+    from jaguar.eval.locoman_harness import LocoManHarness
+
+    harness = LocoManHarness(n_scenes=20, seed=0)
+    trials = harness.trials()
+    assert len(trials) == 720, len(trials)
+    assert len({t["trial_id"] for t in trials}) == 720
+    return "PASS", "36 tasks × 20 scenes, unique trial_ids"
+
+
+@check("numpy", "baselines: weighted Overall reconstructs paper scores")
+def _np_baselines():
+    from jaguar.eval.baselines import BASELINES, weighted_overall
+
+    for name, entry in BASELINES.items():
+        recon = weighted_overall(entry["categories"])
+        assert abs(recon - entry["overall"]) < 0.011, (name, recon)
+    return "PASS", f"{len(BASELINES)} baselines; §8.2 column mapping pinned"
 
 
 # --- torch smoke -------------------------------------------------------------

@@ -72,7 +72,7 @@
 - [x] **P0.6** `src/jaguar/utils.py`：`set_seed`／`get_logger`／`MetricsLogger`（JSONL）／`save_checkpoint`／`load_checkpoint`／`count_parameters`／`format_duration`
 - [x] **P0.7** 本地測試依賴：numpy＋pytest 安裝。**已解決**：用户指示改用 **uv** 管理——`uv venv .venv`＋`uv pip install --python .venv/bin/python numpy pytest`（Python 3.12.14＋numpy 2.5.5＋pytest 9.2.0）；本機不裝 torch
 - [x] **P0.8** `.gitignore`＋`git init`＋baseline commit（使用者指示：照 plan 執行到底）
-- [~] **P0.9** `scripts/server_smoke.py`：server 一鍵驗證（import 全部模块、模型 shape 測試、mock pipeline 跑 10 步、pytest torch 子集）
+- [x] **P0.9** `scripts/server_smoke.py`：server 一鍵驗證（import 全部模块、模型 shape 測試、mock pipeline 跑 10 步、pytest torch 子集）
 
 ### Phase 1：表徵層（§4.1）｜依賴：P0
 
@@ -162,18 +162,18 @@
 
 ### Phase 6：訓練 Stages（§7）｜依賴：P2–P5
 
-- [~] **P6.1** `training/common.py`：`class BaseTrainer`——AMP、梯度累積、裁剪、cosine/linear 排程、DDP init、checkpoint save/resume（via utils）、metrics hooks（MetricsLogger）、epoch 迴路骨架
-- [~] **P6.2** `training/stage_a_encoder.py`：`stage_a_run(cfg)`——域差評估：(a) 域分類器 probe 准确率（機器人近景 vs 自然影像特徵——低准确率＝域差小）；(b) 特徵可分性指標；可選 LoRA 級 adapter 訓練（機器人域資料）；DINOv3 備援切換測試；report JSON 輸出
-- [~] **P6.3** `training/stage_b_latent_actions.py`：`stage_b_run(cfg)`——影片帧對上逆動力學學 latent action token（VQ codebook 或連續）；SONIC token 空間對齊 projector（有動作配對處的監督）
-- [~] **P6.4** `training/stage_c_j1.py`：`stage_c_run(cfg)`——LocoMan 軌跡上訓練：predictor（multi-step rollout＋isotropic Gaussian＋proprio 未來頭）＋flow policy（FM）＋feasibility head（tracker 內部狀態 supervise）。動作空間同構→資料直用
-- [~] **P6.5** `training/stage_d_lgd.py`：`stage_d_lgd_run(cfg)` 三階段——
+- [x] **P6.1** `training/common.py`：`class BaseTrainer`——AMP、梯度累積、裁剪、cosine/linear 排程、DDP init、checkpoint save/resume（via utils）、metrics hooks（MetricsLogger）、epoch 迴路骨架
+- [x] **P6.2** `training/stage_a_encoder.py`：`stage_a_run(cfg)`——域差評估：(a) 域分類器 probe 准确率（機器人近景 vs 自然影像特徵——低准确率＝域差小）；(b) 特徵可分性指標；可選 LoRA 級 adapter 訓練（機器人域資料）；DINOv3 備援切換測試；report JSON 輸出
+- [x] **P6.3** `training/stage_b_latent_actions.py`：`stage_b_run(cfg)`——影片帧對上逆動力學學 latent action token（VQ codebook 或連續）；SONIC token 空間對齊 projector（有動作配對處的監督）
+- [x] **P6.4** `training/stage_c_j1.py`：`stage_c_run(cfg)`——LocoMan 軌跡上訓練：predictor（multi-step rollout＋isotropic Gaussian＋proprio 未來頭）＋flow policy（FM）＋feasibility head（tracker 內部狀態 supervise）。動作空間同構→資料直用
+- [x] **P6.5** `training/stage_d_lgd.py`：`stage_d_lgd_run(cfg)` 三階段——
   - LGD-1 reference SFT：VLM（Qwen2.5-VL loader via transformers；mock＝小 transformer）seq2seq on reference 分解（輸入：指令＋觀測；輸出：s_1..s_N＋grounding）
   - LGD-2 DPO：6 種 corrupt 生成器——`corrupt_shuffle`（相鄰互換）／`corrupt_merge`（相併）／`corrupt_over_split`（模板拆碎）／`corrupt_object_swap`（場景物件替換）為文字層（**本機可測**）；`corrupt_latent_inconsistent`（切在低變點統計處——segmentation callback）／`corrupt_unreachable`（goal 能量過高——predictor callback）為可插拔；DPO 損失（β reference model）
   - LGD-3 執行接地優勢條件 RL：reward 組裝 r＝r_task＋Σ_i w_i·ΔE_i−penalty_chain_length−penalty_repair_count；RECAP 式離線目標；rollout 收集接口（sim hook、TODO server 整合）
-- [~] **P6.6** `training/stage_d_rag.py`：`stage_d_rag_run(cfg)`——RAG 五項迴圈＋暖啟動排程：epochs<E_warmup 只跑 RAG-1（reference FM、多 reference 採樣）＋RAG-2（InfoNCE：positives＝同 sub-task refs、negatives＝其他 sub-task refs＋跨任務＋off-manifold 噪聲）；之後＋λ_GAN·RAG-5（hinge；塌縮監控：M6 覆蓋／D 分數飽和／R4 趨勢）；RAG-3（predictor 一致性：逆頭 q_ω(g,z)→â、惩罚 ‖P(z,q_ω(g,z))−g‖；需 Stage C predictor 存在）；RAG-4（能量排名加權＋修復回灌：repaired goals 下輪高權重）
-- [~] **P6.7** `training/stage_e_self_improve.py`：`stage_e_run(cfg)`——真機迴路（gated TTA＋advantage distillation on collected transitions）；安全協議 hooks（J0 margin 違例→暫停學習；e-stop 整合點）
-- [ ] **P6.8** `training/__init__.py`
-- [ ] **P6.9** 測試：`tests/test_lgd_corruptions.py`（4 文字層 corrupt on 合成分解——**本機**）、`tests/test_rag_losses.py`（torch skipif）；server smoke：各 stage mock 模式跑 10 步
+- [x] **P6.6** `training/stage_d_rag.py`：`stage_d_rag_run(cfg)`——RAG 五項迴圈＋暖啟動排程：epochs<E_warmup 只跑 RAG-1（reference FM、多 reference 採樣）＋RAG-2（InfoNCE：positives＝同 sub-task refs、negatives＝其他 sub-task refs＋跨任務＋off-manifold 噪聲）；之後＋λ_GAN·RAG-5（hinge；塌縮監控：M6 覆蓋／D 分數飽和／R4 趨勢）；RAG-3（predictor 一致性：逆頭 q_ω(g,z)→â、惩罚 ‖P(z,q_ω(g,z))−g‖；需 Stage C predictor 存在）；RAG-4（能量排名加權＋修復回灌：repaired goals 下輪高權重）
+- [x] **P6.7** `training/stage_e_self_improve.py`：`stage_e_run(cfg)`——真機迴路（gated TTA＋advantage distillation on collected transitions）；安全協議 hooks（J0 margin 違例→暫停學習；e-stop 整合點）
+- [x] **P6.8** `training/__init__.py`
+- [~] **P6.9** 測試：`tests/test_lgd_corruptions.py`（4 文字層 corrupt on 合成分解——**本機**）、`tests/test_rag_losses.py`（torch skipif）；server smoke：各 stage mock 模式跑 10 步
 
 ### Phase 7：評測（§8）｜依賴：P2–P3（模型＋指標）、P5（資料）
 
@@ -182,23 +182,23 @@
   - V.1 分佈级 suite（呼叫 M1/M2/M6/M7）；V.1b：**R1** reference 距離率（within-1σ_demo，門檻≥70%【目標】）／**R2** rank test（top-1 比例，J=8 随机基線 12.5%，≥50%）／**R3** InfoNCE 可分性（≥80%）／**R4** D-AUC（held-out，≤0.65）；交叉檢查紀律（D 與 R1/R2 不一致→旗標「D 可能學捷徑」）
   - V.2 協議导出：OOD 抽樣（50 goals/checkpoint）、shuffled-goal 負對照（satisfaction≤30%）、κ 標註表生成
   - `gate_evaluation(results)` → G1/G2 pass/fail 對比預注册門檻＋report 生成（**【目標】值待 pilot 校準的 honest 標注欄位**——不得把未達門檻寫成通過）；決策樹路由（§8.14：R1 低→先查切分品質再查 RAG；R3 低→RAG-2 權重；V.2 失敗→OOD 外推弱→fallback 上調）
-- [~] **P7.3** `eval/locoman_harness.py`：`class LocoManHarness`——720-trial 協議（36×20 列舉）；低層接口：SONIC 1.1（real＝Isaac Sim/G1 config hook；mock＝合成動力學）；自動計分：子目標達成＝latent 能量判据（A1 假設 τ）＋Long-Horizon partial credit（子目標比例）；6 類聚合；leaderboard 提交格式；`run_method(policy, trials)` 迴圈（基線重跑共用）
-- [~] **P7.4** `eval/baselines.py`：`BASELINES` registry（π0.5 48.02／GR00T N1.7 48.88／WB-WAM 62.95／MotionWAM 37.20 等，含出處 arXiv 號）＋重跑 config 模板＋`score_drift_check(our_rerun, paper_score)` 報告
-- [ ] **P7.5** `eval/__init__.py`
+- [x] **P7.3** `eval/locoman_harness.py`：`class LocoManHarness`——720-trial 協議（36×20 列舉）；低層接口：SONIC 1.1（real＝Isaac Sim/G1 config hook；mock＝合成動力學）；自動計分：子目標達成＝latent 能量判据（A1 假設 τ）＋Long-Horizon partial credit（子目標比例）；6 類聚合；leaderboard 提交格式；`run_method(policy, trials)` 迴圈（基線重跑共用）
+- [x] **P7.4** `eval/baselines.py`：`BASELINES` registry（π0.5 48.02／GR00T N1.7 48.88／WB-WAM 62.95／MotionWAM 37.20 等，含出處 arXiv 號）＋重跑 config 模板＋`score_drift_check(our_rerun, paper_score)` 報告
+- [x] **P7.5** `eval/__init__.py`
 - [x] **P7.6** 測試：`tests/test_svp_metrics.py`（合成 latents 已知答案——**本機**）、`tests/test_stage_v.py`（R1–R4 known-answer：generated==refs→R1=100%、shuffled→負對照偵測——**本機**）；mock harness 完成 720-trial 列舉＋計分
 
 ### Phase 8：Configs 與 Scripts｜依賴：贯穿（隨各 phase 補）
 
-- [~] **P8.1** `configs/base.yaml`：representation（vitl/384/views）、dims（action 78=64+14、H=16、d_u、d_e）、planner（K_e=4、K=32、top_n=4、CEM n_iters=3/S=100/elite 0.1、H_exec=8、gate τ_E/τ_V/τ_m）、energy（λ/μ/ν）、predictor（M=4、W=3、K、hidden/depth/heads）、lgf（J=8、steps）、rag（warmup E、λ_GAN、β_DPO）、training（lr、batch、epochs、schedule）、seeds
-- [~] **P8.2** `configs/stage_{a,s,b,c,d_lgd,d_rag,e}.yaml`＋`eval_locoman.yaml`＋`stage_v.yaml`（預注册門檻 R1–R4＋G1/G2 判据＋`[TARGET]` 旗標）＋`ablations.yaml`（A1–A14 開關：A2 四臂、A5 目標来源四方、A14 SVP-as-filter 等）
-- [~] **P8.3** `scripts/`：`run_stage_{a,s,b,c,d,e}.py`（stage_d 帶 `--phase lgd|rag`）、`run_eval_locoman.py`、`run_stage_v.py`——argparse：`--config`（可多重、深度合并）、`--mock`、`--ddp`、`--seed`
+- [x] **P8.1** `configs/base.yaml`：representation（vitl/384/views）、dims（action 78=64+14、H=16、d_u、d_e）、planner（K_e=4、K=32、top_n=4、CEM n_iters=3/S=100/elite 0.1、H_exec=8、gate τ_E/τ_V/τ_m）、energy（λ/μ/ν）、predictor（M=4、W=3、K、hidden/depth/heads）、lgf（J=8、steps）、rag（warmup E、λ_GAN、β_DPO）、training（lr、batch、epochs、schedule）、seeds
+- [x] **P8.2** `configs/stage_{a,s,b,c,d_lgd,d_rag,e}.yaml`＋`eval_locoman.yaml`＋`stage_v.yaml`（預注册門檻 R1–R4＋G1/G2 判据＋`[TARGET]` 旗標）＋`ablations.yaml`（A1–A14 開關：A2 四臂、A5 目標来源四方、A14 SVP-as-filter 等）
+- [x] **P8.3** `scripts/`：`run_stage_{a,s,b,c,d,e}.py`（stage_d 帶 `--phase lgd|rag`）、`run_eval_locoman.py`、`run_stage_v.py`——argparse：`--config`（可多重、深度合并）、`--mock`、`--ddp`、`--seed`
 - [ ] **P8.4** 煙霧驗證：server `python scripts/run_stage_c.py --mock`（10 步完成）；本機 `PYTHONPATH=src python3 -m pytest tests/ -q`（numpy 子集綠）
 
 ### Phase 9：文件與最終驗證
 
-- [~] **P9.1** `README.md`（繁體中文）：(a) 結構↔proposal § 對照表；(b) server 安裝（conda python 3.10–3.12、`pip install -r requirements.txt && pip install -e ".[dev,vlm]"`）；(c) 權重/資料下載清單（V-JEPA 2.1：facebookresearch/vjepa2 MIT；GEAR-SONIC：NVlabs/GR00T-WholeBodyControl；Qwen2.5-VL 7B；LocoMan：LocoManBench repo LeRobot 格式）；(d) 建議執行順序（＝proposal §11 M1–12：Stage S→A→B→C→D(LGD/RAG)→Stage V→E）；(e) mock 模式說明＋警告標語；(f) config 文件；(g) 硬件註記（訓練 8×A100/H100、onboard 目標 Jetson Thor、延遲預算 §4.9）；(h) 預注册紀律（門檻為【目標】、pilot 前不得声稱通過）
+- [x] **P9.1** `README.md`（繁體中文）：(a) 結構↔proposal § 對照表；(b) server 安裝（conda python 3.10–3.12、`pip install -r requirements.txt && pip install -e ".[dev,vlm]"`）；(c) 權重/資料下載清單（V-JEPA 2.1：facebookresearch/vjepa2 MIT；GEAR-SONIC：NVlabs/GR00T-WholeBodyControl；Qwen2.5-VL 7B；LocoMan：LocoManBench repo LeRobot 格式）；(d) 建議執行順序（＝proposal §11 M1–12：Stage S→A→B→C→D(LGD/RAG)→Stage V→E）；(e) mock 模式說明＋警告標語；(f) config 文件；(g) 硬件註記（訓練 8×A100/H100、onboard 目標 Jetson Thor、延遲預算 §4.9）；(h) 預注册紀律（門檻為【目標】、pilot 前不得声稱通過）
 - [ ] **P9.2** 最終驗證：完整 pytest（本機 numpy 子集＋server torch 子集）＋mock smoke scripts＋file tree 快照進報告
-- [ ] **P9.3** 勾選覆核：逐項检查本 plan，確認每个 `[x]` 有對應測試/驗收證據、`[~]` 都有明確的 server 驗證步驟
+- [~] **P9.3** 勾選覆核：逐項检查本 plan，確認每个 `[x]` 有對應測試/驗收證據、`[~]` 都有明確的 server 驗證步驟
 
 ## 4. 執行順序與依賴圖
 
@@ -229,3 +229,4 @@ P0 骨架
 - **2026-12-22 (3)**：平行化——建立 `INTERFACES.md`（跨模块接口契約：§0 規則/§1 现有代碼/§2 canonical 常數與慣例/§3 config namespaces/§4 模块契約/§5 呼叫慣例）；P1.4 DINOv3 stub＋tests（torch-gated）；models/planner/tta/training/eval package stubs；git init＋baseline commit（P0.8 ✓）。**Wave 1 派遣 7 個 sub-agents 平行實作**（A: predictor＋energy／B: flow_policy＋LGF＋discriminator／C: heads＋CEM／D: LocoMan dataset／E: adaptive planner＋Verify–Repair／F: TTA＋advantage／G: SVP metrics＋Stage V），對應項標 [~]；Wave 2（training stages＋harness/baselines）、Wave 3（configs/scripts/README/整合）續行。
 - **2026-12-22 (4)**：Wave 3 前置（不依赖 Wave 1 的部分）完成——`INTERFACES.md` §3 namespaces 的 configs/base.yaml＋10 个 stage/eval/ablation YAML（P8.1/P8.2 [~]）；scripts/_common.py＋8 个 run 脚本＋server_smoke.py（P0.9/P8.3 [~]，--help 全過、smoke VERDICT: PASS 无硬失敗、Wave 1 未落地模块正确归 MISSING）；src/jaguar/data/stage_s.py 编排（dataset→encode→切分→bank→split→QC）；README.md 草稿（P9.1 [~]）。本機加裝 pyyaml。Wave 1 七子代理进行中；结果回来后：整合→Wave 2（training＋harness/baselines）→收尾。
 - **2026-12-22 (5)**：**Wave 1 完成＋整合**。7/7 sub-agents 完成（31 min）：models 6 檔（predictor/energy/flow_policy/lgf/discriminator/heads）、planner 3（cem/adaptive_planner/verify_repair）、tta 2、data 4＋stage_s 編排、eval 2 全落地。**整合驗證**：pytest **221 passed / 23 skipped**（torch-gated）；server_smoke 43 項 **PASS=*** FAIL=0**（MISSING=2＝Wave 2 harness/baselines）；__init__ exports 定稿（models torch-guarded——energy numpy mirror 永遠可 import；planner 6／tta 9／eval 16／data 17 符號）；base.yaml 補扩展键（tta.lr/seed/beta、verify_repair.progress_window/progress_stall_rise）。跨模块契約核對通過：rollout 簽名（proprio/feas optional）、energy 位置呼叫序、CEM flattening 约定、rank_auc §2 慣例雙實作一致（discriminator torch 版＋svp_metrics numpy 版）。品質亮點：Child A desk review 抓出并修复真 broadcast bug（(B,R)/(B,)）；Child B cond 寬度 rebuild 机制（trainer 需 pin cond_dim＋optimizer 後建）；Child E zero-action proxy（tau_verify【目標】）；Child G G2 誠實回 pass=None（需 sim harness）。Wave 1 全項標 [x]；torch-gated 驗收（~40 項）global 追蹤於 P8.4/P9.2（server `server_smoke --with-pytest`）。**Wave 2 派遣 6 sub-agents**（H: common＋stage A/B／I: stage C／J: LGD／K: RAG／L: stage E／M: harness＋baselines），brief 已含 Wave 1 integration notes。
+- **2026-12-22 (6)**：**Wave 2 完成＋整合（本機階段全數閉環）**。5/6 sub-agents 成功：H（common+A/B，38 passed）、I（stage C，21+6 gated；修复 action 对齐真 bug）、J（LGD，48+4 gated；一个 redundant patch 因路径大小写 JAGuar 失败→磁盘无影响）、K（RAG，21+8 gated；本地抓出 3 真 bug）、L（stage E，31+3 gated；run_stage_e --mock 本地 smoke 過）。**Child M（harness+baselines）過早終止零產出→parent 直接補寫**：locoman_harness.py（720-trial 列舉／MockDynamics 確定性合成動力學／spatial_energy_np 能量判据計分／Long-Horizon partial credit／6 類聚合／leaderboard 行格式／real-mode §8.4 NotImplementedError）＋baselines.py（6 基線 §8.2 vendor-reported；**論文表格列序≠registry CATEGORIES 序——任務數加權 22/23/25/15/23/13=121 重建錨定每个 Overall <0.011**，π0.5→48.02 精確）＋17 tests。**端到端驗證**：run_eval_locoman.py --policy mock 全 720-trial 跑通（overall 56.84 MOCK；drift check 正確報超差）；全 repo pytest **397 passed / 58 skipped**；server_smoke 45 項 **PASS=*** FAIL=0 MISSING=0**（training/tta/energy 移入 NUMPY_MODULES——全部 torch-free importable；新增 harness/baselines 檢查）。training/eval __init__ exports 定稿（P6.8/P7.5 [x]）。Wave 2 全項 [x]（P6.9/P9.3 [~]：server smoke 與逐項覆核待 server）。**殘留未完成項全部為 server 側**：P0.9 已 [x]（smoke 本機全綠）、P1.4（DINOv3 權重）、P8.4/P9.2（server smoke＋全驗證）、各 stage torch-gated 測試（~58 項）。git push 待 user turn（unattended 模式禁遠端寫入）。

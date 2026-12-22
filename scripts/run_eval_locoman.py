@@ -92,7 +92,8 @@ def main() -> int:
     results = harness.run_method(policy, trials)
 
     print(f"trials: {len(trials)} | policy: {args.policy}")
-    print(results)
+    print("overall:", results.get("overall"))
+    print("per_category:", results.get("per_category"))
     if bool(cfg.get("eval.mock_dynamics", True)) or args.policy == "mock":
         print(MOCK_LABEL)
 

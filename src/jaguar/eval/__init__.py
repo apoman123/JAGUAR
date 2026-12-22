@@ -1,8 +1,8 @@
 """Evaluation stack (proposal §8).
 
-SVP metrics (M1–M8) and the Stage V validator are pure numpy and exported
-here. The LocoMan harness + baselines registry (plan P7.3/P7.4) land with
-Wave 2 — their exports are added at final integration.
+SVP metrics (M1–M8), the Stage V validator, the LocoMan harness, and the
+baselines registry — all pure numpy / torch-tolerant. Integration-finalized
+exports (plan P7.5).
 """
 
 from jaguar.eval.stage_v import (
@@ -25,6 +25,12 @@ from jaguar.eval.svp_metrics import (
     m8_progress_monotonicity,
     rank_auc,
 )
+from jaguar.eval.locoman_harness import (
+    LocoManHarness,
+    MockDynamics,
+    format_leaderboard_row,
+)
+from jaguar.eval.baselines import BASELINES, score_drift_check, weighted_overall
 
 __all__ = [
     "PREREGISTERED",
@@ -43,7 +49,10 @@ __all__ = [
     "m6_diversity_coverage",
     "m7_condition_sensitivity",
     "m8_progress_monotonicity",
+    "LocoManHarness",
+    "MockDynamics",
+    "format_leaderboard_row",
+    "BASELINES",
+    "score_drift_check",
+    "weighted_overall",
 ]
-
-# TODO(Wave 2 / final integration): export LocoManHarness + BASELINES +
-# score_drift_check once eval/locoman_harness.py and eval/baselines.py land.
