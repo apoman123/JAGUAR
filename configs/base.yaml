@@ -61,14 +61,19 @@ planner:                       # J1-C 自適應雙速（§4.4 v0.14）
 
 verify_repair:                 # J2 Verify–Repair（§4.8）
   max_repairs: 2
+  progress_window: 8           # N7 進度監控視窗（owner E 扩展键）
+  progress_stall_rise: 0.0     # 停滯判定：近期窗口能量 rises ≥ 此值（【目標】占位）
 
 tta:                           # J1-D/E（§4.5–§4.6, §5.5–§5.6）
   epsilon: 0.05                # 能量門控 ε
-  window: 20                   # 滑動窗
+  window: 20                   # held-out 滑动窗
   lora_rank: 8
   lora_alpha: 16
   replay_capacity: 10000
   gamma: 0.9
+  lr: 1.0e-3                   # TTA 1-step 梯度 lr（owner F 扩展键）
+  seed: 0
+  beta: 1.0                    # RECAP softmax 加权温度（owner F 扩展键）
 
 data:
   root: null                   # LocoMan/人類影片根目錄（server）

@@ -198,6 +198,7 @@ def _np_gate():
 
 @check("numpy", "svp metrics: rank_auc known answers")
 def _np_rank_auc():
+    import numpy as np
     from jaguar.eval.svp_metrics import rank_auc
     assert rank_auc(np.array([2.0, 3.0]), np.array([1.0, 0.5])) == 1.0
     assert rank_auc(np.array([1.0]), np.array([2.0])) == 0.0

@@ -171,6 +171,11 @@ class VerifyRepairLoop:
         self.grounding_head = grounding_head
         self.retrieval_fallback = retrieval_fallback
         self.pixel_fallback = pixel_fallback
+        #: Whether the LGF's ``sample_goals`` accepts a residual kwarg — the
+        #: §5.7 repair-condition feedback (``c' = c ∪ {ρ_r}``) is passed only
+        #: when the collaborator's signature allows it (duck-typed probe via
+        #: ``inspect``; the stock §4.4 signature does not).
+        self._lgf_takes_residual: bool = self._probe_residual_param(lgf)
 
         cfg_max = _cfg_get(cfg, "verify_repair.max_repairs", None)
         self.max_repairs: int = int(cfg_max) if cfg_max is not None else int(max_repairs)
@@ -184,7 +189,8 @@ class VerifyRepairLoop:
         self.lgf_steps: int = int(_cfg_get(cfg, "lgf.steps", 8))
         #: Predictor rollout horizon for verification (§2 ``K_HORIZON``).
         self.horizon: int = int(_cfg_get(cfg, "predictor.horizon", 8))
-        #: Action dimension for the neutral sub-policy proxy (§2 ACTION_DIM).
+        #: Action dimension for the neutral sub-policy proxy (§2 ACTION_DIM;
+        #: optional ``planner.action_dim`` cfg override).
         self.action_dim: int = int(_cfg_get(cfg, "planner.action_dim", 78))
 
     # -- public API ----------------------------------------------------------
@@ -348,6 +354,33 @@ class VerifyRepairLoop:
 
     # -- internals ----------------------------------------------------------
 
+    @staticmethod
+    def _probe_residual_param(lgf: Any) -> bool:
+        """Check whether ``lgf.sample_goals`` accepts a ``residual`` argument.
+
+        Duck-typed signature probe (stdlib ``inspect``, no torch): the §5.7
+        residual feedback is only passed to LGF collaborators whose
+        ``sample_goals`` declares a ``residual`` parameter or ``**kwargs``.
+
+        Args:
+            lgf: LGF-like object.
+
+        Returns:
+            ``True`` when a residual kwarg can be passed, else ``False``.
+        """
+        import inspect
+
+        sample = getattr(lgf, "sample_goals", None)
+        if sample is None:
+            return False
+        try:
+            params = inspect.signature(sample).parameters
+        except (TypeError, ValueError):  # pragma: no cover — builtins/C calls
+            return False
+        if "residual" in params:
+            return True
+        return any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+
     def _build_cond(
         self,
         z_t: np.ndarray,
@@ -359,10 +392,10 @@ class VerifyRepairLoop:
 
         The §4.4 ``sample_goals`` signature carries only ``(z_t,
         subtask_emb, env)``; when a residual ``ρ_r`` is available it is
-        attached here as ``"residual"`` so LGF implementations that accept
-        the full condition can implement §5.7 repair-conditioned
-        regeneration (stock LGF ignores unknown keys — see integration
-        notes).
+        attached here as ``"residual"`` and forwarded as a kwarg **only** to
+        LGF collaborators whose signature declares it (duck-typed probe in
+        ``__init__``), implementing §5.7 repair-conditioned regeneration
+        ``c' = c ∪ {ρ_r}``. Stock LGFs never see the key.
 
         Args:
             z_t: Current latent ``(P, d)``.
@@ -395,14 +428,27 @@ class VerifyRepairLoop:
         Raises:
             ValueError: On unexpected rank or a J mismatch.
         """
+        sample_kwargs: Dict[str, Any] = {}
+        if self._lgf_takes_residual and "residual" in cond:
+            sample_kwargs["residual"] = cond["residual"]
         raw = _to_numpy(
             self.lgf.sample_goals(
-                cond["z_t"], cond["subtask_emb"], cond["env"], J=J, steps=self.lgf_steps
+                cond["z_t"],
+                cond["subtask_emb"],
+                cond["env"],
+                J=J,
+                steps=self.lgf_steps,
+                **sample_kwargs,
             )
         )
         goals = np.asarray(raw, dtype=float)
-        if goals.ndim == 3 and goals.shape[0] == 1:
-            goals = goals[0]  # drop batch dim (B=1)
+        if goals.ndim == 4:
+            if goals.shape[0] != 1:
+                raise ValueError(
+                    "lgf.sample_goals batch dim must be 1 (single-sample "
+                    f"convention, §2), got B={goals.shape[0]}"
+                )
+            goals = goals[0]  # (1, J, P, d) -> (J, P, d)
         if goals.ndim != 3:
             raise ValueError(
                 f"lgf.sample_goals must return (B, J, P, d), got rank {goals.ndim}"
@@ -570,10 +616,11 @@ class LatentProgressMonitor:
 
     * **monotonicity**: fraction of consecutive steps where energy
       *decreased* (1.0 = perfectly monotone descent);
-    * **stall**: ``True`` when the recent window's mean energy *rises* over
-      the preceding window by more than ``stall_rise`` — energy is not
-      decreasing but increasing, the flag that should trigger repair /
-      goal change upstream (§4.4).
+    * **stall**: ``True`` when the energy inside the recent window is *not
+      decreasing* — the second half of the window does not fall below its
+      first half by more than ``stall_rise`` (a flat plateau, where progress
+      has stopped, or a genuine rise both count; §4.9 不降反升). The flag
+      triggers repair / goal change upstream (§4.4).
 
     Window/threshold defaults are [目標] placeholders pending pilot
     calibration. The monitor is stateless (a pure function of the history),
@@ -590,9 +637,10 @@ class LatentProgressMonitor:
 
         Args:
             window: Recent-window length ``W`` for the stall check (steps);
-                effective window is ``min(window, T // 2)``.
-            stall_rise: Minimum recent-vs-preceding mean *rise* (energy
-                units) counted as a stall; ``0.0`` = any net rise stalls.
+                effective window is ``min(window, T)``.
+            stall_rise: Minimum *decrease* (energy units) the recent window
+                must show to avoid a stall flag; ``0.0`` means any window
+                that is not net-decreasing stalls (flat plateau or rise).
                 [目標] — calibrate in pilot.
             cfg: Optional config; reads ``verify_repair.progress_window``
                 and ``verify_repair.progress_stall_rise`` when present.
@@ -611,10 +659,14 @@ class LatentProgressMonitor:
         """Summarise progress from an energy history (§5.7 / N7).
 
         Monotonicity is the fraction of consecutive differences that are
-        strictly negative. The stall flag compares the mean of the recent
-        window (``W = min(window, T // 2)`` steps) against the mean of the
-        ``W`` steps preceding it: stall iff that rise exceeds
-        ``stall_rise`` (energy not decreasing but rising).
+        strictly negative ("fraction of decreasing steps").
+
+        Stall rule: with ``W = min(window, T)`` and window ``w =
+        energy_history[-W:]``, the trend is ``mean(w[W//2:]) - mean(w[:W//2])``
+        (second half vs first half). A stall is flagged when the trend is
+        ``>= -stall_rise`` — i.e. the recent window is flat (progress
+        stopped) or rising (不降反升, §4.9); a window falling by more than
+        ``stall_rise`` does not stall.
 
         Args:
             energy_history: Energy values ``(T,)``; ``T >= 1`` (a single
@@ -640,20 +692,21 @@ class LatentProgressMonitor:
         diffs = np.diff(hist)
         monotonicity = float(np.mean(diffs < 0.0))
 
-        W = min(self.window, T // 2)
-        if W < 1:
-            return monotonicity, False
-        recent = hist[-W:]
-        previous = hist[-2 * W:-W]
-        rise = float(recent.mean() - previous.mean())
-        # Stall = the recent window is *not decreasing* relative to the
-        # preceding one: a flat plateau (rise == 0, progress stopped) or a
-        # genuine rise both count (§4.9 不降反升); strictly decreasing
-        # recent windows never stall.
-        stall = bool(rise >= self.stall_rise)
+        # Recent window: the last min(window, T) steps (T >= 2 is guaranteed
+        # by the early return above, so W >= 2 and both halves are non-empty).
+        W = min(self.window, T)
+        w = hist[-W:]
+        half = W // 2
+        # Trend = late-half mean minus early-half mean of the recent window.
+        trend = float(w[half:].mean() - w[:half].mean())
+        # Stall = the recent window is *not decreasing*: with the default
+        # ``stall_rise = 0.0`` a flat plateau (trend == 0, progress stopped)
+        # or a genuine rise (不降反升, §4.9) both flag; a window falling by
+        # more than ``stall_rise`` counts as healthy progress.
+        stall = bool(trend >= -self.stall_rise)
         if stall:
             logger.debug(
-                "latent progress stall: recent rise=%.4f (window=%d, tau=%.4f)",
-                rise, W, self.stall_rise,
+                "latent progress stall: window trend=%.4f (W=%d, stall_rise=%.4f)",
+                trend, W, self.stall_rise,
             )
         return monotonicity, stall
