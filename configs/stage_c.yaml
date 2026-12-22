@@ -1,0 +1,27 @@
+# Stage C：J1 动作条件 post-training——predictor＋energy＋flow policy＋feasibility head（提案 §7 Stage C）
+stage: c
+
+data:
+  synthetic: true              # server 正式跑：LocoMan 14,510 条遥操作轨迹（动作空间同构，直接可用）
+  # root: /path/to/locoman
+  locoman_binary_hand: false
+
+representation:
+  mock: true
+
+training:
+  epochs: 100
+  batch_size: 32
+  lr: 1.0e-4
+
+models:
+  predictor:
+    horizon: 8                 # multi-step rollout 起滚 k=2（§5.2）
+  flow_policy:
+    euler_steps: 4
+
+# 损失权重（stage_c_run 实作键，整合时核对）
+losses:
+  pred_weight_k: geometric     # multi-step rollout w_k（等权或几何衰减——以实作为准）
+  gaussian_sigma_floor: -5.0   # isotropic Gaussian log σ floor（LeWAM 约束防塌缩）
+  proprio_future_weight: 0.5   # CoM 轨迹＋基座速度头

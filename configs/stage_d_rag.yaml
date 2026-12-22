@@ -1,0 +1,29 @@
+# Stage D-RAG：LGF 训练五项（提案 §7.2）
+#   RAG-1 reference FM → RAG-2 JEPA 对比 InfoNCE → RAG-3 predictor 一致性 → RAG-4 能量加权/修复回灌 → RAG-5 discriminator GAN
+stage: d
+phase: rag
+
+data:
+  synthetic: true
+  root: null
+
+reference_bank:
+  path: null                   # Stage S bank（RAG-1 targets／RAG-2 positives+negatives）
+
+training:
+  epochs: 60
+  batch_size: 32
+  lr: 1.0e-4
+
+rag:
+  warmup_epochs: 10            # 先 RAG-1/2；之后加 λ_GAN·RAG-5（暖启动防塌缩）
+  lambda_gan: 0.1
+  # RAG-2 对比
+  info_nce_tau: 0.1            # temperature【目標】
+  neg_off_manifold_frac: 0.25  # off-manifold 噪声负例比例
+  # RAG-3 predictor 一致性（需 Stage C predictor）
+  predictor_consistency_weight: 0.3
+  # RAG-4 能量加权/修复回灌
+  repair_feedback_weight: 1.5  # repaired goals 下轮权重倍数【目標】
+  # RAG-5 塌缩监控（§7.2）：M6 覆盖／D 分数饱和／R4 趋势
+  monitor_every: 5

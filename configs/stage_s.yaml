@@ -1,0 +1,28 @@
+# Stage S：sub-task 切分＋reference latent bank（提案 §7 Stage S）
+stage: s
+
+data:
+  synthetic: false
+  root: null                   # LocoManBench（LeRobot 格式）根目录；Risk R3：栏位映射待 server 查证
+
+representation:
+  mock: false                  # 切分/建库需要真实 encoder；烟模式设 true（标 MOCK）
+
+# 切分（jaguar.data.segmentation 默认值的覆盖入口）
+segmentation:
+  method: cusum                # cusum | bocpd
+  min_seg: 8
+  threshold_scale: 4.0         # 古典候选生成校准 k=1σ/h=4σ（纯杂讯零假阳）
+  slack_scale: 1.0
+  window: 30
+  max_frames_per_traj: 2000    # 超过则分窗处理（防内存）
+
+# Reference bank（jaguar.data.reference_bank）
+reference_bank:
+  qc_n: 200                    # 人类 QC 抽样轨迹数（κ≥0.7 协议）
+  held_out_frac: 0.1           # Stage V R1/R2 held-out split
+  stratify: [task_id, scene_id]
+  seed: 0
+  vlm_namer: null              # null＝模板 fallback（烟霧）；server 接 Qwen2.5-VL 命名
+
+# 交付：reference bank npz＋held-out split＋QC 标注表＋切分 κ 报告占位

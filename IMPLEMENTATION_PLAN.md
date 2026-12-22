@@ -72,7 +72,7 @@
 - [x] **P0.6** `src/jaguar/utils.py`：`set_seed`／`get_logger`／`MetricsLogger`（JSONL）／`save_checkpoint`／`load_checkpoint`／`count_parameters`／`format_duration`
 - [x] **P0.7** 本地測試依賴：numpy＋pytest 安裝。**已解決**：用户指示改用 **uv** 管理——`uv venv .venv`＋`uv pip install --python .venv/bin/python numpy pytest`（Python 3.12.14＋numpy 2.5.5＋pytest 9.2.0）；本機不裝 torch
 - [x] **P0.8** `.gitignore`＋`git init`＋baseline commit（使用者指示：照 plan 執行到底）
-- [ ] **P0.9** `scripts/server_smoke.py`：server 一鍵驗證（import 全部模块、模型 shape 測試、mock pipeline 跑 10 步、pytest torch 子集）
+- [~] **P0.9** `scripts/server_smoke.py`：server 一鍵驗證（import 全部模块、模型 shape 測試、mock pipeline 跑 10 步、pytest torch 子集）
 
 ### Phase 1：表徵層（§4.1）｜依賴：P0
 
@@ -189,14 +189,14 @@
 
 ### Phase 8：Configs 與 Scripts｜依賴：贯穿（隨各 phase 補）
 
-- [ ] **P8.1** `configs/base.yaml`：representation（vitl/384/views）、dims（action 78=64+14、H=16、d_u、d_e）、planner（K_e=4、K=32、top_n=4、CEM n_iters=3/S=100/elite 0.1、H_exec=8、gate τ_E/τ_V/τ_m）、energy（λ/μ/ν）、predictor（M=4、W=3、K、hidden/depth/heads）、lgf（J=8、steps）、rag（warmup E、λ_GAN、β_DPO）、training（lr、batch、epochs、schedule）、seeds
-- [ ] **P8.2** `configs/stage_{a,s,b,c,d_lgd,d_rag,e}.yaml`＋`eval_locoman.yaml`＋`stage_v.yaml`（預注册門檻 R1–R4＋G1/G2 判据＋`[TARGET]` 旗標）＋`ablations.yaml`（A1–A14 開關：A2 四臂、A5 目標来源四方、A14 SVP-as-filter 等）
-- [ ] **P8.3** `scripts/`：`run_stage_{a,s,b,c,d,e}.py`（stage_d 帶 `--phase lgd|rag`）、`run_eval_locoman.py`、`run_stage_v.py`——argparse：`--config`（可多重、深度合并）、`--mock`、`--ddp`、`--seed`
+- [~] **P8.1** `configs/base.yaml`：representation（vitl/384/views）、dims（action 78=64+14、H=16、d_u、d_e）、planner（K_e=4、K=32、top_n=4、CEM n_iters=3/S=100/elite 0.1、H_exec=8、gate τ_E/τ_V/τ_m）、energy（λ/μ/ν）、predictor（M=4、W=3、K、hidden/depth/heads）、lgf（J=8、steps）、rag（warmup E、λ_GAN、β_DPO）、training（lr、batch、epochs、schedule）、seeds
+- [~] **P8.2** `configs/stage_{a,s,b,c,d_lgd,d_rag,e}.yaml`＋`eval_locoman.yaml`＋`stage_v.yaml`（預注册門檻 R1–R4＋G1/G2 判据＋`[TARGET]` 旗標）＋`ablations.yaml`（A1–A14 開關：A2 四臂、A5 目標来源四方、A14 SVP-as-filter 等）
+- [~] **P8.3** `scripts/`：`run_stage_{a,s,b,c,d,e}.py`（stage_d 帶 `--phase lgd|rag`）、`run_eval_locoman.py`、`run_stage_v.py`——argparse：`--config`（可多重、深度合并）、`--mock`、`--ddp`、`--seed`
 - [ ] **P8.4** 煙霧驗證：server `python scripts/run_stage_c.py --mock`（10 步完成）；本機 `PYTHONPATH=src python3 -m pytest tests/ -q`（numpy 子集綠）
 
 ### Phase 9：文件與最終驗證
 
-- [ ] **P9.1** `README.md`（繁體中文）：(a) 結構↔proposal § 對照表；(b) server 安裝（conda python 3.10–3.12、`pip install -r requirements.txt && pip install -e ".[dev,vlm]"`）；(c) 權重/資料下載清單（V-JEPA 2.1：facebookresearch/vjepa2 MIT；GEAR-SONIC：NVlabs/GR00T-WholeBodyControl；Qwen2.5-VL 7B；LocoMan：LocoManBench repo LeRobot 格式）；(d) 建議執行順序（＝proposal §11 M1–12：Stage S→A→B→C→D(LGD/RAG)→Stage V→E）；(e) mock 模式說明＋警告標語；(f) config 文件；(g) 硬件註記（訓練 8×A100/H100、onboard 目標 Jetson Thor、延遲預算 §4.9）；(h) 預注册紀律（門檻為【目標】、pilot 前不得声稱通過）
+- [~] **P9.1** `README.md`（繁體中文）：(a) 結構↔proposal § 對照表；(b) server 安裝（conda python 3.10–3.12、`pip install -r requirements.txt && pip install -e ".[dev,vlm]"`）；(c) 權重/資料下載清單（V-JEPA 2.1：facebookresearch/vjepa2 MIT；GEAR-SONIC：NVlabs/GR00T-WholeBodyControl；Qwen2.5-VL 7B；LocoMan：LocoManBench repo LeRobot 格式）；(d) 建議執行順序（＝proposal §11 M1–12：Stage S→A→B→C→D(LGD/RAG)→Stage V→E）；(e) mock 模式說明＋警告標語；(f) config 文件；(g) 硬件註記（訓練 8×A100/H100、onboard 目標 Jetson Thor、延遲預算 §4.9）；(h) 預注册紀律（門檻為【目標】、pilot 前不得声稱通過）
 - [ ] **P9.2** 最終驗證：完整 pytest（本機 numpy 子集＋server torch 子集）＋mock smoke scripts＋file tree 快照進報告
 - [ ] **P9.3** 勾選覆核：逐項检查本 plan，確認每个 `[x]` 有對應測試/驗收證據、`[~]` 都有明確的 server 驗證步驟
 
@@ -227,3 +227,4 @@ P0 骨架
 - **2026-12-22**：P0.1–P0.6 完成（骨架：目錄、pyproject、requirements、__init__、config.py、utils.py）；本 plan 建立。P0.7 進行中——發現 pip/python3 解释器可能不一致（pip 裝完 import 失敗），改用 `python3 -m pip install` 排查。
 - **2026-12-22 (2)**：用户指示改用 **uv** → P0.7 完成（`.venv`：Python 3.12.14＋numpy 2.5.5＋pytest 9.2.0）。**P1.1–P1.3/P1.5 代碼完成**（VJEPAEncoder＋MockVJEPA 降級、ProprioEncoder、ActionEncoder 78=64+14 含 LocoMan binary-hand 開關、tests torch-gated；待 server smoke → [~]；P1.4 DINOv3 stub 未寫）。**P5.2/P5.3/P5.6 完成且本地測試全綠（14 passed, 1 skipped）**：CUSUM 兩-sided windowed baseline（古典校準 k=1σ/h=4σ 修正純雜訊假陽性）、簡化 BOCPD、segment_trajectories、ReferenceBank（stratified held-out split/QC 导出/npz roundtrip/VLM namer 插拔）。
 - **2026-12-22 (3)**：平行化——建立 `INTERFACES.md`（跨模块接口契約：§0 規則/§1 现有代碼/§2 canonical 常數與慣例/§3 config namespaces/§4 模块契約/§5 呼叫慣例）；P1.4 DINOv3 stub＋tests（torch-gated）；models/planner/tta/training/eval package stubs；git init＋baseline commit（P0.8 ✓）。**Wave 1 派遣 7 個 sub-agents 平行實作**（A: predictor＋energy／B: flow_policy＋LGF＋discriminator／C: heads＋CEM／D: LocoMan dataset／E: adaptive planner＋Verify–Repair／F: TTA＋advantage／G: SVP metrics＋Stage V），對應項標 [~]；Wave 2（training stages＋harness/baselines）、Wave 3（configs/scripts/README/整合）續行。
+- **2026-12-22 (4)**：Wave 3 前置（不依赖 Wave 1 的部分）完成——`INTERFACES.md` §3 namespaces 的 configs/base.yaml＋10 个 stage/eval/ablation YAML（P8.1/P8.2 [~]）；scripts/_common.py＋8 个 run 脚本＋server_smoke.py（P0.9/P8.3 [~]，--help 全過、smoke VERDICT: PASS 无硬失敗、Wave 1 未落地模块正确归 MISSING）；src/jaguar/data/stage_s.py 编排（dataset→encode→切分→bank→split→QC）；README.md 草稿（P9.1 [~]）。本機加裝 pyyaml。Wave 1 七子代理进行中；结果回来后：整合→Wave 2（training＋harness/baselines）→收尾。

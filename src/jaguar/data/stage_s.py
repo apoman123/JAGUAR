@@ -1,0 +1,186 @@
+"""Stage S pipeline orchestration (proposal §7 Stage S).
+
+Wires the pieces: LocoMan dataset → frozen-encoder latents → change-point
+segmentation → :class:`ReferenceBank` build → held-out split → QC sheet
+export. This module is pure orchestration — the heavy lifting lives in
+``segmentation.py`` / ``reference_bank.py`` / ``locoman_dataset.py``
+(lazy imports; torch is only needed for encoding, which is server-side).
+
+Honest note (§7 Stage S): automatic segmentation is the weakest link — the
+QC sheet (κ≥0.7 protocol) is the guard; on failure fall back to the
+human-annotated subset (500 trajectories).
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any, Callable, Optional
+
+import numpy as np
+
+__all__ = ["build_reference_bank_from_dataset", "save_stage_s_outputs", "_to_numpy"]
+
+MOCK_LABEL = "MOCK — pipeline check only, not research results"
+
+
+def _to_numpy(z: Any) -> np.ndarray:
+    """Convert torch tensors (or array-likes) to float64 numpy.
+
+    Args:
+        z: Tensor or ndarray from an encoder.
+
+    Returns:
+        Numpy array view/copy.
+    """
+    if hasattr(z, "detach"):
+        return z.detach().cpu().numpy().astype(np.float64)
+    return np.asarray(z, dtype=np.float64)
+
+
+def build_reference_bank_from_dataset(
+    cfg: Any,
+    encoder: Optional[Any] = None,
+    vlm_namer: Optional[Callable[[np.ndarray, str], str]] = None,
+    dataset: Optional[Any] = None,
+    max_trajs: Optional[int] = None,
+    encode_chunk: int = 64,
+) -> dict:
+    """Run the full Stage S pipeline over a LocoMan dataset.
+
+    Args:
+        cfg: Merged config (keys: ``data.*``, ``representation.*``,
+            ``segmentation.*``, ``reference_bank.*`` — see configs/stage_s.yaml).
+        encoder: Duck-typed encoder exposing ``.encode((B,3,H,W))``; built
+            from config when ``None`` (torch required for the real/mock
+            V-JEPA wrapper).
+        vlm_namer: ``(segment_latents, instruction) -> subtask text``;
+            ``None`` → deterministic template fallback (smoke mode).
+        dataset: Pre-built :class:`LocoManDataset`; built from config when
+            ``None``.
+        max_trajs: Cap on trajectories processed (None = all).
+        encode_chunk: Frames per encoder call (memory guard).
+
+    Returns:
+        Dict with ``bank``, ``train``, ``heldout`` (ReferenceBanks), ``qc``
+        (list of QC sheet entries), ``n_trajectories``, ``n_segments``,
+        ``encoder_mock``.
+    """
+    from jaguar.data.locoman_dataset import LocoManDataset, LocoManTaskRegistry
+    from jaguar.data.reference_bank import ReferenceBank
+    from jaguar.data.segmentation import segment_trajectories
+
+    if dataset is None:
+        dataset = LocoManDataset(
+            root=cfg.get("data.root"),
+            registry=LocoManTaskRegistry(),
+            synthetic=bool(cfg.get("data.synthetic", False)),
+            locoman_binary_hand=bool(cfg.get("data.locoman_binary_hand", False)),
+        )
+    if encoder is None:
+        from jaguar.representation import VJEPAEncoder
+
+        encoder = VJEPAEncoder(
+            weights_path=cfg.get("representation.weights_path"),
+            variant=cfg.get("representation.encoder_variant", "vitl"),
+            resolution=int(cfg.get("representation.resolution", 384)),
+            views=int(cfg.get("representation.views", 1)),
+            mock=bool(cfg.get("representation.mock", False)),
+            seed=int(cfg.get("representation.seed", 0)),
+        )
+
+    # Group sample indices by trajectory (first-appearance order).
+    traj_indices: dict[str, list[int]] = {}
+    for i in range(len(dataset)):
+        sample = dataset[i]
+        traj_indices.setdefault(sample["trajectory_id"], []).append(i)
+    traj_ids = list(traj_indices.keys())
+    if max_trajs is not None:
+        traj_ids = traj_ids[:max_trajs]
+
+    seg_kwargs = dict(
+        method=cfg.get("segmentation.method", "cusum"),
+        min_seg=int(cfg.get("segmentation.min_seg", 8)),
+        threshold_scale=float(cfg.get("segmentation.threshold_scale", 4.0)),
+        slack_scale=float(cfg.get("segmentation.slack_scale", 1.0)),
+        window=int(cfg.get("segmentation.window", 30)),
+    )
+
+    z_streams: dict[str, np.ndarray] = {}
+    segments: dict[str, list[tuple[int, int]]] = {}
+    metas: dict[str, dict] = {}
+    for tid in traj_ids:
+        idxs = sorted(traj_indices[tid])
+        first = dataset[idxs[0]]
+        metas[tid] = {
+            "task_id": first["task_id"],
+            "scene_id": first["scene_id"],
+            "instruction": first["language"],
+        }
+        frames = np.stack([dataset[i]["image"] for i in idxs])  # (T,3,H,W) uint8
+        latents = []
+        for start in range(0, frames.shape[0], encode_chunk):
+            batch = frames[start : start + encode_chunk].astype(np.float32) / 255.0
+            latents.append(_to_numpy(encoder.encode(batch)))
+        z = np.concatenate(latents, axis=0)  # (T,P,d)
+        z_streams[tid] = z
+        segs = segment_trajectories(z, **seg_kwargs)
+        segments[tid] = [(s.start, s.end) for s in segs]
+
+    bank = ReferenceBank.build(z_streams, segments, metas, vlm_namer=vlm_namer)
+    stratify = tuple(cfg.get("reference_bank.stratify", ["task_id"]))
+    train_bank, heldout_bank = bank.held_out_split(
+        frac=float(cfg.get("reference_bank.held_out_frac", 0.1)),
+        stratify=stratify,
+        seed=int(cfg.get("reference_bank.seed", 0)),
+    )
+    qc = bank.qc_sample(
+        n=int(cfg.get("reference_bank.qc_n", 200)),
+        seed=int(cfg.get("reference_bank.seed", 0)),
+    )
+    return {
+        "bank": bank,
+        "train": train_bank,
+        "heldout": heldout_bank,
+        "qc": qc,
+        "n_trajectories": len(z_streams),
+        "n_segments": len(bank),
+        "encoder_mock": bool(getattr(encoder, "is_mock", False)),
+    }
+
+
+def save_stage_s_outputs(result: dict, out_dir: str | Path) -> dict:
+    """Persist Stage S outputs (bank npzs + QC json + summary).
+
+    Args:
+        result: Output of :func:`build_reference_bank_from_dataset`.
+        out_dir: Destination directory (created).
+
+    Returns:
+        Dict of written paths.
+    """
+    out = Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    paths = {
+        "bank": out / "reference_bank.npz",
+        "train": out / "reference_bank_train.npz",
+        "heldout": out / "reference_bank_heldout.npz",
+        "qc": out / "qc_sheet.json",
+        "summary": out / "stage_s_summary.json",
+    }
+    result["bank"].save(paths["bank"])
+    result["train"].save(paths["train"])
+    result["heldout"].save(paths["heldout"])
+    with open(paths["qc"], "w", encoding="utf-8") as fh:
+        json.dump(result["qc"], fh, ensure_ascii=False, indent=2)
+    summary = {
+        "n_trajectories": result["n_trajectories"],
+        "n_segments": result["n_segments"],
+        "encoder_mock": result["encoder_mock"],
+        "qc_protocol": "2 annotators; boundary P/R + text correctness; kappa >= 0.7",
+    }
+    if result["encoder_mock"]:
+        summary["label"] = MOCK_LABEL
+    with open(paths["summary"], "w", encoding="utf-8") as fh:
+        json.dump(summary, fh, ensure_ascii=False, indent=2)
+    return {k: str(v) for k, v in paths.items()}

@@ -1,0 +1,32 @@
+# Stage D-LGD：分解器训练三阶段（提案 §7.1）
+#   LGD-1 reference SFT → LGD-2 对抗偏好（DPO＋6 种合成负例）→ LGD-3 执行接地优势条件 RL
+stage: d
+phase: lgd
+
+data:
+  synthetic: true              # LGD-1/2 可纯文字层烟霧；LGD-3 需 sim rollout（server）
+  root: null
+
+reference_bank:
+  path: null                   # Stage S 产出的 bank npz（LGD-1 reference 分解来源）
+
+training:
+  epochs: 30
+  batch_size: 8                # VLM 7B 级——显存吃紧，batch 小＋梯度累积
+  lr: 2.0e-5                   # VLM 微调小 lr
+
+rag:
+  beta_dpo: 0.1                # LGD-2 DPO β
+
+lgd:
+  phases: [sft, dpo, rl]
+  # LGD-2 六种 corrupt（4 文字层＋2 latent callback）——stage_d_lgd 实作键
+  corruptions: [shuffle, merge, over_split, object_swap, latent_inconsistent, unreachable]
+  # LGD-3 reward 组装（§7.1）：r = r_task + Σ w_i ΔE_i − penalties
+  reward:
+    w_energy: 1.0              # per-boundary 能量差 ΔE 权重【目標】
+    penalty_chain_length: 0.01
+    penalty_repair_count: 0.05
+    gamma: 0.9
+  vlm:
+    model: null                # Qwen2.5-VL 7B 路径；null＋synthetic＝mock 小 transformer

@@ -1,0 +1,16 @@
+# LocoMan-Base 评测（提案 §8.1–8.6）：36 tasks × 20 scenes = 720 trials
+eval:
+  n_scenes: 20
+  harness_tasks: 36
+  drift_tol: 2.0               # 基线重跑 vs 论文分漂移容差（分数点）
+  mock_dynamics: true          # true＝合成动力学（标 MOCK）；real＝Isaac Sim/G1 adapter（TODO server）
+  seed: 0
+
+# 基线registry见 eval/baselines.py（提案 §8 数值）：
+#   pi0.5 48.02 | GR00T N1.7 48.88 | WB-WAM 62.95 | MotionWAM 37.20 | ...
+# 目标（【目標】占位）：Overall ≥68%；阶段目标＝WB-WAM 分数的 90%+（M5–6）
+
+scoring:
+  subgoal_criterion: latent_energy   # 子目标达成判据（A1 假设 τ——【目標】待 pilot）
+  long_horizon_partial_credit: true  # 子目标比例 partial credit（§8.1）
+  categories: [lower_body, upper_body, postural, whole_body, bimanual, long_horizon]

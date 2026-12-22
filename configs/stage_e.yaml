@@ -1,0 +1,25 @@
+# Stage E：真机自我改进——gated TTA＋优势蒸馏（提案 §7 Stage E, §4.5–§4.6）
+stage: e
+
+# ⚠ 真机阶段——本 repo 只到接口＋安全协议 hooks；实机执行在 server/硬件端
+data:
+  synthetic: true              # 烟霧模式＝合成转移元组；真机数据由硬件端采集
+
+representation:
+  mock: true
+
+training:
+  epochs: 0                    # 真机迴路非 epoch 制——由转移流驱动
+
+tta:
+  epsilon: 0.05                # 能量门控：new < old − ε 才提交，否则回滚
+  window: 20                   # held-out 滑动窗
+  lora_rank: 8
+  lora_alpha: 16
+  replay_capacity: 10000       # 当前＋历史 episode 混合（防灾难性遗忘）
+  gamma: 0.9                   # 优势蒸馏 γ^t·success
+
+# 安全协议 hooks（§4.7）：J0 margin 违例→暂停学习；e-stop 整合点
+safety:
+  pause_on_margin_violation: true
+  estop_integration: null      # 硬件端 adapter point（TODO server/hardware）

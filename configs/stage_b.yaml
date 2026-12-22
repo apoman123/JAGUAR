@@ -1,0 +1,21 @@
+# Stage B：latent action 预训练——人类 egocentric 影片（提案 §7 Stage B）
+stage: b
+
+data:
+  synthetic: true              # server 正式跑：root 指向 AgiBot World human demo subset / Human-1M-100K
+  # root: /path/to/human_video
+  frame_stride: 2
+
+representation:
+  mock: true                   # server 设 false
+
+training:
+  epochs: 50
+  batch_size: 32
+  lr: 2.0e-4
+
+# latent action（逆动力学）超参——stage_b_run 实作键，整合时与代码核对
+latent_actions:
+  codebook_size: 512           # VQ codebook（None＝连续 delta 投影）
+  horizon_k: 2                 # z_t → z_{t+k} 逆动力学跨度
+  align_sonic: true            # 对齐 SONIC token 空间的 projector

@@ -1,0 +1,16 @@
+# Stage A：表徵基礎——encoder 域差評估＋可選 LoRA 級 adapter（提案 §7 Stage A）
+stage: a
+
+data:
+  synthetic: true              # 域差評估需要「機器人近景 vs 自然影像」两域；正式跑在 server 设 root
+  # root: /path/to/robot_closeup_and_natural_images
+
+representation:
+  mock: true                   # server 有权重后设 false（V-JEPA 2.1 官方权重）
+
+training:
+  epochs: 20
+  batch_size: 16
+  lr: 1.0e-4
+
+# 交付：域差 report JSON（domain-classifier probe 准确率＋特徵可分性）；可选 adapter 权重

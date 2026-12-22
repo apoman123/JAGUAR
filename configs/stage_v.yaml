@@ -1,0 +1,21 @@
+# Stage V 验证（提案 §8.14）——⚠ 所有阈值为【目標】占位，pilot 校准前不得声称通过
+# 预注册纪律（§8.11）：跑前把锁定值写进 repo README＋timestamp。
+stage_v:
+  r1_min: 0.70                 # reference 距离率（within-1σ_demo）
+  r2_min: 0.50                 # rank test top-1（J=8 随机基线 12.5%）
+  r3_min: 0.80                 # InfoNCE 可分性
+  r4_max: 0.65                 # discriminator AUC（≈不可区分）
+  neg_control_max: 0.30        # shuffled-goal 负对照 satisfaction 上限
+
+audit:
+  v1: [m1_manifold_nn, m2_demo_match, m6_diversity, m7_condition_sensitivity]
+  v1b: [r1, r2, r3, r4]
+  v2_ood_n: 50                 # OOD 子集每 checkpoint 抽样数
+  kappa_min: 0.7               # 标注一致性门槛
+  cross_check_flag: true       # D-AUC 与 R1/R2 不一致→旗标「D 可能学捷径」
+
+gates:
+  G1: [r1_min, r2_min, r3_min, r4_max]   # Wave 1（M3–4，不需 J1）
+  G2: [gfs_reach, calibration]           # Wave 2（M5–6，需 J1；门槛值 pilot 后补）
+
+status: "[TARGET] pending pilot calibration"

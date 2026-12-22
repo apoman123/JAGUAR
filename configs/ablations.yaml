@@ -1,0 +1,59 @@
+# Ablation 开关（提案 §8.7，A1–A14）——每项＝命名 config 覆盖集＋判据（【目標】占位）
+# 用法：整合 runner 以 cfg_overrides 叠加到 base.yaml；判据文字供 report 引用。
+ablations:
+  A1_energy_decomposition:
+    description: 空間分解能量 vs 全局 L1（V-JEPA 2-AC 式）
+    cfg_overrides: {energy_mode: global_l1}
+    criterion: "Whole-Body/Bimanual/Postural 三类 +5–10pt，Lower-Body 中性【目標】"
+  A2_planner_arms:
+    description: 规划器四臂——纯 CEM / 纯摊销直接推论 / always-on generate-and-test / 自适应双速（v0.14）
+    cfg_overrides: {planner_arm: adaptive}   # cem_only | direct | always_on | adaptive
+    criterion: "自适应≈直接推论延迟（简单桶）＋≈generate-and-test 成功率（困难桶）→帕累托占优；升速频率 p 实测（预计 0.1–0.3）【目標】"
+  A3_risk_ensemble:
+    description: 风险 ensemble M∈{1,2,4,8}
+    cfg_overrides: {models.predictor.M: 4}
+    criterion: "增益集中 Long-Horizon＋Postural；V_k 与长时程失败率正相关【目標】"
+  A4_tta_gating:
+    description: 无 TTA vs 无门控 TTA vs 门控 TTA（＋扰动更新负对照）
+    cfg_overrides: {tta.mode: gated}          # none | ungated | gated
+    criterion: "无门控版噪声下回退；门控版 ≥ 无 TTA 恒成立【目標】"
+  A5_goal_source:
+    description: 目标生成四方——oracle / LGF / 像素生成再编码 / 检索
+    cfg_overrides: {goal_source: lgf}         # oracle | lgf | pixel | retrieval
+    criterion: "LGF 已见类别距 oracle ≤5pt【目標】"
+  A6_feasibility_interface:
+    description: J0 双向接口开关
+    cfg_overrides: {feasibility_uplink: true}
+    criterion: "平衡违规 −30%【目標】"
+  A7_camera_views:
+    description: 单视角（协议）vs 多视角
+    cfg_overrides: {representation.views: 1}
+    criterion: 视角一致性指标对比（报告）
+  A8_human_video_pretrain:
+    description: Stage B 人类影片预训练有无
+    cfg_overrides: {stage_b_pretrain: true}
+    criterion: 数据预算曲线对比（A10 联动）
+  A9_predictor_scaling:
+    description: predictor 规模三轴（参数/帧数/算力）
+    cfg_overrides: {models.predictor.depth: 6}
+    criterion: 规模–性能曲线（仿 SONIC/JEPA-WM 报告）
+  A10_data_budget:
+    description: 数据预算曲线（10%/30%/100%）
+    cfg_overrides: {data.fraction: 1.0}
+    criterion: 学习曲线报告
+  A11_chunk_replan:
+    description: chunk horizon × 重规划率
+    cfg_overrides: {models.predictor.horizon: 8, planner.h_exec: 8}
+    criterion: 延迟–成功率帕累托（H1 联动）
+  A12_j2_components:
+    description: J2 组件开关（LGD 相/RAG 项）
+    cfg_overrides: {lgd.phases: [sft, dpo, rl], rag.warmup_epochs: 10}
+    criterion: 组件贡献分解报告
+  A13_goal_chain_length:
+    description: 目标链长度 scaling
+    cfg_overrides: {goal_chain_max: 8}
+    criterion: 链长–成功率报告（H2 联动）
+  A14_svp_as_filter:
+    description: SVP-as-filter——(b) 门控后 ≥ (a) 未门控
+    cfg_overrides: {svp_filter: true}
+    criterion: "(b)≥(a)【目標】"
