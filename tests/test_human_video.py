@@ -214,7 +214,7 @@ def test_pseudo_labels_codebook_mode():
     # Batched input → (B,) indices.
     B = 3
     z_t = np.zeros((B, 4, d))
-    z_next = z_t + codebook[np.array([0, 2, 4])]
+    z_next = z_t + codebook[np.array([0, 2, 4])][:, None, :]
     idx = latent_action_pseudo_labels(None, z_t, z_next, codebook=codebook)
     assert idx.shape == (B,)
     assert idx.tolist() == [0, 2, 4]

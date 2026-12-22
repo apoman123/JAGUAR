@@ -147,13 +147,10 @@ class HumanVideoDataset:
             self.root = str(root_path)
 
     def __len__(self) -> int:
-        if self.synthetic:
-            return self.num_samples
-        raise NotImplementedError(
-            "Real human-video length requires the server-side manifest "
-            "(schema unverified; TODO). Use synthetic=True for local checks "
-            "(MOCK — pipeline check only, not research results)."
-        )
+        # Length is the requested clip count in both modes; in real mode it
+        # is validated against the manifest at construction. Frame decoding
+        # (``__getitem__``) remains server-side.
+        return self.num_samples
 
     def __getitem__(self, index: int) -> Dict[str, Any]:
         """Return one clip.
@@ -258,9 +255,17 @@ def latent_action_pseudo_labels(
 
     delta = z_next - z_t
     if encoder is not None:
-        if not callable(encoder):
-            raise TypeError("encoder must be callable (duck-typed) or None")
-        delta = _to_float_array(encoder(delta), "encoder output")
+        # Duck-typed: any callable, or an object exposing a callable
+        # ``encode`` (INTERFACES §0.3 — no torch import).
+        fn = getattr(encoder, "encode", None)
+        if not callable(fn):
+            fn = encoder if callable(encoder) else None
+        if fn is None:
+            raise TypeError(
+                "encoder must be callable, expose a callable 'encode' "
+                "method (duck-typed), or be None"
+            )
+        delta = _to_float_array(fn(delta), "encoder output")
         if delta.ndim != z_t.ndim or delta.shape[:-1] != z_t.shape[:-1]:
             raise ValueError(
                 f"encoder output must keep the (batch, P) layout of the input "
