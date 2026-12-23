@@ -236,7 +236,7 @@ class VJEPAEncoder:
                 m = mean.to(device=x.device, dtype=x.dtype)
                 s = std.to(device=x.device, dtype=x.dtype)
                 x = (x - m) / s
-                vids = x.unsqueeze(2)  # (B, 1, 3, crop, crop) frame-first T=1
+                vids = x.unsqueeze(1)  # (B, T=1, 3, crop, crop) frame-first
                 out = self.backbone.encoder(pixel_values_videos=vids)
                 return out.last_hidden_state
 
