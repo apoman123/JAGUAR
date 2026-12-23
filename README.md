@@ -29,13 +29,16 @@
 ├── scripts/                               # run_stage_*.py、run_eval_locoman.py、
 │                                          # run_stage_v.py、server_smoke.py
 ├── src/jaguar/
-│   ├── representation/                    # §4.1 V-JEPA wrapper（mock 降級）、encoders、DINOv3 備援
-│   ├── models/                            # §4.2–4.8 predictor、energy、flow_policy、lgf、
-│   │                                      # discriminator（RAG-5）、heads（grounding/feasibility）
+│   ├── constants.py                       # torch-free 動作空間常數（SONIC_DIM/FINGER_DIM/CHUNK…）
+│   ├── representation/                    # §4.1 V-JEPA wrapper（mock 降級）、encoders shim、DINOv3 備援
+│   ├── modeling/                          # §4.2–4.8 transformers style（INTERFACES §6）：
+│   │                                      # configuration_jaguar（9 個 PretrainedConfig＋复合
+│   │                                      # JaguarConfig）＋ modeling_*（PreTrainedModel；
+│   │                                      # energy＝torch-tolerant 例外 §6.4）
 │   ├── planner/                           # §4.4/§4.8 adaptive_planner（雙速）、cem、verify_repair
 │   ├── tta/                               # §4.5–4.6 gated_tta、advantage_distill
-│   ├── data/                              # §7 Stage S segmentation、reference_bank、
-│   │                                      # locoman_dataset、human_video、stage_s（编排）
+│   ├── data/                              # §7 Stage S segmentation、reference_bank、locoman_dataset、
+│   │                                      # human_video、stage_s（编排）——全部 HF datasets format（§7）
 │   ├── training/                          # §7 stage_a/b/c/d_lgd/d_rag/e＋common
 │   └── eval/                              # §8 svp_metrics（M1–M8）、stage_v（R1–R4/G1/G2）、
 │                                          # locoman_harness（720 trials）、baselines
@@ -49,28 +52,30 @@
 ```bash
 cd ~/JAGUAR
 uv venv .venv
-uv pip install --python .venv/bin/python numpy pytest pyyaml
-.venv/bin/python -m pytest tests/ -q        # 純 numpy 測試子集
-.venv/bin/python scripts/server_smoke.py    # 驗證清單（torch 項 SKIP、未落地模塊 MISSING）
+uv pip install --python .venv/bin/python numpy pytest pyyaml datasets pillow
+.venv/bin/python -m pytest tests/          # 純 numpy 子集（含 datasets 測試；torch-gated 項 SKIP）
+.venv/bin/python scripts/server_smoke.py   # 驗證清單（torch 項 SKIP；全模組落地後 MISSING 應為 0）
 ```
 
 ### Server（完整環境）
 
 ```bash
-conda create -n jaguar python=3.12 -y && conda activate jaguar
 cd ~/JAGUAR
-pip install -r requirements.txt && pip install -e ".[dev,vlm]"
-python scripts/server_smoke.py --with-pytest   # 一鍵驗證：無 FAIL 才開始訓練
+uv venv --python 3.12 .venv
+uv pip install --python .venv/bin/python -e ".[dev]"     # torch/transformers/datasets 等全依賴
+# Blackwell（sm_120）若 pypi 預設 wheel 不支援，改用 cu128+ 索引：
+uv pip install --python .venv/bin/python torch torchvision --index-url https://download.pytorch.org/whl/cu128
+.venv/bin/python scripts/server_smoke.py --with-pytest   # 一鍵驗證：無 FAIL 才開始訓練
 ```
 
 ## 3. 權重與資料下載（server 端；Risk 備註见 INTERFACES/plan §5）
 
 | 項目 | 來源 | 備註 |
 |---|---|---|
-| V-JEPA 2.1 | facebookresearch/vjepa2（MIT） | **Risk R1**：patch 特徵 API 需與安裝版本核對（`vjepa_encoder._load_official` adapter point；未接上前自動降級 MockVJEPA 並標 MOCK） |
+| V-JEPA 2.1 | HF `facebook/vjepa2-vitl-fpc64-256`（MIT；已下載至 server `weights/`，E1 接線中） | **Risk R1**：patch 特徵 API 需與安裝版本核對（`vjepa_encoder._load_official` adapter point；未接上前自動降級 MockVJEPA 並標 MOCK）；注意：官方 ViT-L 為 **256 解析度**（num_patches=256、pred_hidden=384） |
 | GEAR-SONIC | NVlabs/GR00T-WholeBodyControl | **Risk R2**：tracker 內部狀態欄位名（feasibility head 的 supervise 訊號） |
 | Qwen2.5-VL 7B | — | LGD-1 SFT 骨幹；显存需求 8×A100/H100 級 |
-| LocoMan（LocoManBench） | LeRobot 格式 | **Risk R3**：欄位映射/Long-Horizon 子目標時間戳待 server 查证（`locoman_dataset` 有 TODO） |
+| LocoMan（LocoManBench） | HF `Zhutengjie/LocoMan`（parquet／LeRobot v2.1；configs：`default`＝MuJoCo 4,549 eps、`isaacsim_left`＝500 eps） | **Risk R3**：確切欄位映射／Long-Horizon 子目標時間戳待 server 查证（`load_locoman`／`map_lerobot_v21_columns` 骨架已落地；映射失敗會 raise 並列出 observed 欄位——不猜） |
 | Isaac Sim / LocoMan 評測環境 | — | harness real-mode adapter point（mock 動力學先行） |
 
 ## 4. 執行順序（＝提案 §11 M1–M12）
@@ -119,7 +124,7 @@ python scripts/run_stage_e.py            # 8. Stage E：真機自我改進（硬
 
 - `representation/vjepa_encoder.py::_load_official`（官方 API 核對，Risk R1）
 - `representation/dinov3_backup.py::_load_official`（DINOv3 權重）
-- `data/locoman_dataset.py` real LeRobot 欄位映射（Risk R3）
+- `data/locoman_dataset.py::map_lerobot_v21_columns` 確切欄位映射（Risk R3；loader 骨架已落地）
 - `scripts/run_eval_locoman.py::build_policy("jaguar")`（三層堆疊組裝＋checkpoint 接线）
 - `eval/locoman_harness.py` real dynamics（Isaac Sim/G1 配置）
 - `configs/stage_e.yaml` e-stop 硬件整合點
@@ -129,6 +134,6 @@ python scripts/run_stage_e.py            # 8. Stage E：真機自我改進（硬
 | 文件 | 內容 |
 |---|---|
 | `JAGUAR_loco_manipulation_proposal.md` | 提案 v0.14（架構、數學 §5、訓練 §7、評測 §8、時程 §11） |
-| `IMPLEMENTATION_PLAN.md` | 9 Phase 任務清單＋checkbox 進度＋風險登記 |
-| `INTERFACES.md` | 模块契約（簽名/shape/config namespaces/呼叫慣例） |
+| `IMPLEMENTATION_PLAN.md` | 10 Phase 任務清單＋checkbox 進度＋風險登記 |
+| `INTERFACES.md` | 模块契約（簽名/shape/config namespaces/呼叫慣例＋modeling §6／HF datasets §7） |
 | `humanoid_loco_manipulation_survey_2026.html` | 領域 survey（40+ 工作） |

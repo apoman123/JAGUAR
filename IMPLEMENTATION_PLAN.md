@@ -212,7 +212,7 @@
 - [x] **P10.6** R5：`reference_bank.py` HF 存储（save_to_disk/load_from_disk）＋`stage_s.py` 输出更新＋tests 就地更新
 - [x] **P10.7** 整合（parent）：call sites（stage_c/d_rag 构造→config、harness/scripts/smoke imports）、models/ 删除、modeling/__init__ 定稿
 - [~] **P10.8** 依赖：pyproject/requirements（transformers/datasets/pillow 入 core）＋本机 .venv（datasets 5.2.0＋pillow 13.0.0）/​.venv-torch（＋transformers 5.27.1）✓；server 待整合
-- [~] **P10.9** 文件：INTERFACES §6/§7 ✓；README 整合时更新
+- [x] **P10.9** 文件：INTERFACES §6/§7 ✓；README 整合時更新 ✓（tree/快速開始/權重表/adapter points/導航）
 - [~] **P10.10** 验证（parent）：本機雙環境全 suite ✓（torch 560/1 skip、numpy 420/62 skip）＋smoke 46/46 ✓＋push ✓；server smoke/pytest 待 E0
 
 ## 4. 執行順序與依賴圖
