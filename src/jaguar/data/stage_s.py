@@ -109,6 +109,13 @@ def build_reference_bank_from_dataset(
     z_streams: dict[str, np.ndarray] = {}
     segments: dict[str, list[tuple[int, int]]] = {}
     metas: dict[str, dict] = {}
+    #  lazily import torch: the module stays torch-free at import time
+    #  (INTERFACES §0.3); the encode path needs torch for real/mock V-JEPA
+    #  wrappers, duck-typed numpy encoders still work when torch is absent.
+    try:
+        import torch as _torch
+    except ImportError:
+        _torch = None
     for tid in traj_ids:
         idxs = sorted(traj_indices[tid])
         first = dataset[idxs[0]]
@@ -120,7 +127,11 @@ def build_reference_bank_from_dataset(
         frames = np.stack([dataset[i]["image"] for i in idxs])  # (T,3,H,W) uint8
         latents = []
         for start in range(0, frames.shape[0], encode_chunk):
-            batch = frames[start : start + encode_chunk].astype(np.float32) / 255.0
+            chunk = frames[start : start + encode_chunk]
+            if _torch is not None:
+                batch = _torch.as_tensor(chunk, dtype=_torch.float32).div_(255.0)
+            else:
+                batch = chunk.astype(np.float32) / 255.0
             latents.append(_to_numpy(encoder.encode(batch)))
         z = np.concatenate(latents, axis=0)  # (T,P,d)
         z_streams[tid] = z
