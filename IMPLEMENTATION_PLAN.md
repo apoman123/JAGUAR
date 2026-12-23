@@ -192,12 +192,12 @@
 - [x] **P8.1** `configs/base.yaml`：representation（vitl/384/views）、dims（action 78=64+14、H=16、d_u、d_e）、planner（K_e=4、K=32、top_n=4、CEM n_iters=3/S=100/elite 0.1、H_exec=8、gate τ_E/τ_V/τ_m）、energy（λ/μ/ν）、predictor（M=4、W=3、K、hidden/depth/heads）、lgf（J=8、steps）、rag（warmup E、λ_GAN、β_DPO）、training（lr、batch、epochs、schedule）、seeds
 - [x] **P8.2** `configs/stage_{a,s,b,c,d_lgd,d_rag,e}.yaml`＋`eval_locoman.yaml`＋`stage_v.yaml`（預注册門檻 R1–R4＋G1/G2 判据＋`[TARGET]` 旗標）＋`ablations.yaml`（A1–A14 開關：A2 四臂、A5 目標来源四方、A14 SVP-as-filter 等）
 - [x] **P8.3** `scripts/`：`run_stage_{a,s,b,c,d,e}.py`（stage_d 帶 `--phase lgd|rag`）、`run_eval_locoman.py`、`run_stage_v.py`——argparse：`--config`（可多重、深度合并）、`--mock`、`--ddp`、`--seed`
-- [ ] **P8.4** 煙霧驗證：server `python scripts/run_stage_c.py --mock`（10 步完成）；本機 `PYTHONPATH=src python3 -m pytest tests/ -q`（numpy 子集綠）
+- [x] **P8.4** 煙霧驗證：server `run_stage_c --mock` 完成（E2 重跑，training.epochs=3）＋**9/9 stage mock smoke 全 OK**（stage_s 修復後）；本機雙環境 suite 綠（numpy 422p/63s、torch 563p/1s）
 
 ### Phase 9：文件與最終驗證
 
 - [x] **P9.1** `README.md`（繁體中文）：(a) 結構↔proposal § 對照表；(b) server 安裝（conda python 3.10–3.12、`pip install -r requirements.txt && pip install -e ".[dev,vlm]"`）；(c) 權重/資料下載清單（V-JEPA 2.1：facebookresearch/vjepa2 MIT；GEAR-SONIC：NVlabs/GR00T-WholeBodyControl；Qwen2.5-VL 7B；LocoMan：LocoManBench repo LeRobot 格式）；(d) 建議執行順序（＝proposal §11 M1–12：Stage S→A→B→C→D(LGD/RAG)→Stage V→E）；(e) mock 模式說明＋警告標語；(f) config 文件；(g) 硬件註記（訓練 8×A100/H100、onboard 目標 Jetson Thor、延遲預算 §4.9）；(h) 預注册紀律（門檻為【目標】、pilot 前不得声稱通過）
-- [~] **P9.2** 最終驗證：完整 pytest（本機 numpy 子集＋server torch 子集）＋mock smoke scripts＋file tree 快照進報告
+- [x] **P9.2** 最終驗證：完整 pytest 雙環境（本機 numpy 422p/63s＋server torch 563p/1s）＋mock smoke scripts **9/9**（server，E2）＋file tree 快照進報告（README tree 已於 W4 更新）
 - [~] **P9.3** 勾選覆核：逐項检查本 plan，確認每个 `[x]` 有對應測試/驗收證據、`[~]` 都有明確的 server 驗證步驟
 
 ### Phase 10：HF/transformers 重構（W4 — 2026-12-22 使用者指示）｜依賴：P1–P7
@@ -211,9 +211,21 @@
 - [x] **P10.5** R4：`locoman_dataset.py`＋`human_video.py` HF 化（Features/build_synthetic/load_locoman Hub/wrapper numpy 契约）＋tests 就地更新
 - [x] **P10.6** R5：`reference_bank.py` HF 存储（save_to_disk/load_from_disk）＋`stage_s.py` 输出更新＋tests 就地更新
 - [x] **P10.7** 整合（parent）：call sites（stage_c/d_rag 构造→config、harness/scripts/smoke imports）、models/ 删除、modeling/__init__ 定稿
-- [~] **P10.8** 依赖：pyproject/requirements（transformers/datasets/pillow 入 core）＋本机 .venv（datasets 5.2.0＋pillow 13.0.0）/​.venv-torch（＋transformers 5.27.1）✓；server 待整合
+- [x] **P10.8** 依赖：pyproject/requirements（transformers/datasets/pillow 入 core）＋本机 .venv（datasets 5.2.0＋pillow 13.0.0）/.venv-torch（＋transformers 5.27.1）✓；server ✓（E0：torch 2.11.0+cu128＋transformers 5.27.1＋datasets 5.2.0）
 - [x] **P10.9** 文件：INTERFACES §6/§7 ✓；README 整合時更新 ✓（tree/快速開始/權重表/adapter points/導航）
-- [~] **P10.10** 验证（parent）：本機雙環境全 suite ✓（torch 560/1 skip、numpy 420/62 skip）＋smoke 46/46 ✓＋push ✓；server smoke/pytest 待 E0
+- [x] **P10.10** 验证（parent）：本機雙環境全 suite ✓＋smoke 46/46 ✓＋push ✓；server 回歸 ✓（560p/1s＋smoke PASS，E0）
+
+### Phase 11：實驗 E0–E4（2026-12-24 使用者指示：server GPU1）｜依賴：P10
+
+> 使用者指示原文：「等這邊的工作全部結束之後，請開始進行實驗，使用 apoman@192.168.39.171 的 gpu1」。
+> 紀律：MOCK/真實分開標、【目標】vs 校準後數值分開報、負結果如实。GPU0（basalt LLM 服務）不碰。
+
+- [x] **P11.1（E0）** server 同步：pull W4＋transformers/datasets/pillow＋**torch 2.11.0+cu128**（Blackwell sm_120 ✓）＋回歸 560p/1s＋smoke PASS
+- [x] **P11.2（E1a）** V-JEPA 2 真權重：HF `facebook/vjepa2-vitl-fpc64-256`（1.3GB）下載至 server `weights/`；`_load_official` transformers 接線（frame-first T=1 內部 tubelet repeat；encoder last_hidden_state=(B,256,1024)；ImageNet norm；bilinear resize 偏離如實記錄）；GPU1 probe PASS（**Risk R1 關閉**）；base.yaml resolution=256＋weights_path 键（提案 384/576 估計作廢）
+- [~] **P11.3（E1b）** LocoMan 真實資料：**Risk R3 全解碼**（modality.json：state[43]=G1 全身关节 12腿+3腰+7×2臂+7×2手；eef_state=雙腕 pos+quat；action=motion_token[64]⊕left/right_hand_close[2]=66 ✓ binary-hand 協議吻合；video=head_camera_left 376×672 h264@50fps；tasks.jsonl 35 條語言指令）；chunk-000 子集（meta＋1000 eps＋videos ≈6GB）下載中；**R6 agent** 實作 real-mode adapter（影片解碼/43-joint 組裝/有限差分速度/com placeholder 誠實標記）
+- [x] **P11.4（E2）** server mock smoke **9/9 OK**：stage_s（numpy→torch 修復後）/a/b/c/d-lgd/d-rag/e/v/eval（b/c 用 training.epochs=3；首輪 180s timeout 為過短非崩潰）
+- [ ] **P11.5（E3）** GPU1 真實 pilot：Stage S 真實切分＋reference bank；Stage C 短程訓練；門檻校準 → **R6 預注册鎖定**（數值寫進 README＋timestamp）
+- [ ] **P11.6（E4）** 評測：LocoMan harness 720 trials（真實 policy 組裝；real sim dynamics 視 Isaac Sim 搭建情況）
 
 ## 4. 執行順序與依賴圖
 
@@ -248,3 +260,4 @@ P0 骨架
 - **2026-12-22 (7)**：**Server 端 torch 驗證閉環**。Server（apoman@192.168.39.171，2×RTX PRO 6000 Blackwell、40 核心、6.5T 空闲）：uv 獨立 Python 3.12.14＋**CPU torch** 隔離環境（~/JAGUAR/.venv；CUDA 全遮罩——GPU1 有用户 running 任務 100% 運轉、GPU0 有佔用，**零干擾**；遵用户指示**未跑任何訓練/實驗**，只跑測試）。**首次真 torch -run 曝出 20 failures → 全數修复（12 檔）**：stage_a probe 單 logit（BCE (N,1) 對齊）＋checkpoint_path 捕获（save_checkpoint 回傳 None 的誤用）；stage_b reshape (B,T,C,H,W) 漏 W 維；energy dtype 統一（numpy float64 mask × torch float32 latent）；gated_tta rollback no_grad（leaf in-place）；測試修正 ×5（predictor targets 4-dim 契約、svp torch-block subprocess 隔離、rag as_tensor→requires_grad_、gated_tta Net.forward＋torch 綁定、stage_e checkpoint 格式分支）；smoke flow batch-1 cond（§2 慣例）。**驗證鏈**：本機雙環境 505 passed（torch）/397 passed（numpy）＋smoke 45/45 → push e665b2e → server pull → **server 505 passed / 1 skipped（設計性：LGD numpy mirror 讓位 torch-gated smoke）/ 0 failed ＋ smoke 45/45 PASS**。P9.2 → [~]（pytest 雙環境 ✓；mock stage smoke scripts＋file tree 快照待用户放行）。殘留：P8.4（server run_stage_c --mock——屬訓練類、待用户放行）、P1.4（DINOv3 權重）、R6（預注册門檻 pilot 校準後鎖定）。
 - **2026-12-22 (8)**：**W4 重構設計＋派遣（HF/transformers）**。使用者指示：model 代码 follow transformers style＋model config；datasets 全 HF format。查證：**LocoMan 官方 HF repo 存在**（Zhutengjie/LocoMan：public、parquet、LeRobot v2.1、configs `default`＝MuJoCo 4,549 eps／`isaacsim_left`＝500 eps、10M–100M rows）。設計定稿（INTERFACES §6/§7）：`modeling/` 套件（configuration_jaguar.py 已落地——9 組件 config＋复合 JaguarConfig＋jaguar_config_from_cfg YAML 映射；modeling_*.py PreTrainedModel 化；energy 例外＝torch-tolerant functional module；representation/encoders.py→shim；jaguar/constants.py＝torch-free 常數源）＋datasets HF 化（HF Dataset＝存储层、wrapper 维持 numpy sample 契约、ReferenceBank save_to_disk、load_locoman Hub loader＋R3 映射 TODO）。依赖：transformers/datasets/pillow 入 core；本機 .venv（datasets 5.2.0＋pillow）/​.venv-torch（＋transformers 5.27.1、torch 2.16+cpu）已装。**派遣 5 sub-agents**（R1 predictor+energy／R2 flow+lgf+disc／R3 heads+encoders／R4 locoman+human_video／R5 reference_bank+stage_s）；整合（call sites＋models/ 删除＋__init__ 定稿＋双环境验证＋server）留 parent。
 - **2026-12-24 (9)**：**W4 整合完成（P10.7）**。5 agents 全落地（R1 40p／R2 35p／R3 31p／R4 51p／R5 10p＋下游 57p）。整合內容：全部 call sites 改指 `jaguar.modeling.modeling_*`＋config-first 构造（stage_c ×4 模型、stage_d_rag ×3、harness、server_smoke、test_stage_d_rag）；舊 `src/jaguar/models/` 刪除；`modeling/__init__` 定稿（energy numpy mirror 恆可 export、其餘 torch-guarded）；`data/__init__` 補 HF 公共名（locoman_features/build_synthetic/load_locoman/map_lerobot_v21_columns/LocoManMappingError/LOCOMAN_HUB_ID 等）；`run_stage_v` --bank 改 HF bank 目录（ReferenceBank.load，npz 退役）。修 2 個整合回歸：test_stage_c 的 cond_dim 断言改 `flow.config.cond_dim`（新模型以 config＋運行期總寬校验钉死）；test_one_step_goal_estimate 改 JaguarLGFConfig 构造。修 run_stage_v mock 潛在 bug：negatives (n,P,d)→(n,4,P,d)（§4.12 契約；此前 --mock 从未真正跑通）。驗證：torch env **560 passed/1 skipped**、numpy env **420 passed/62 skipped**、smoke **46 checks PASS=46 FAIL=0 SKIP=0**、stage_v mock 端到端（G1 誠實 fail：neg control 未評估）、eval mock 720 trials OK。Server 側：V-JEPA 2.1 ViT-L 權重已下載（1.3GB safetensors；config 解析：pred_hidden=384、patch_size=16、image_size=256 → **num_patches=256**，與提案估計的 384-res/576-patch 不同——E1 需改 representation.resolution=256 並記錄）。
+- **2026-12-24 (10)**：**E0/E1a/E2 閉環＋E1b 進行中**。E0：server pull W4（7577614）＋transformers/datasets/pillow＋**torch 2.11.0+cu128**（Blackwell sm_120；GPU1 空闲 0%、GPU0 basalt 不碰）＋回歸 **560p/1s**＋smoke PASS。E1a：V-JEPA 真權重接線——`_load_official` 走 transformers VJEPA2Model（frame-first (B,T,C,H,W)、T=1 內部 repeat 到 tubelet；encoder last_hidden_state=(B,256,1024)；ImageNet norm；bilinear resize 偏離如實記錄）；GPU1 probe PASS（d=1024/P=256、376×672 path、no-grad、deterministic）——**Risk R1 關閉**；base.yaml resolution 384→256＋weights_path 键（提案 384/576 估計作廢——384 實為 predictor-head 寬）。probe 抓出 unsqueeze 維序 bug（(B,C,T)→(B,T,C)）已修。E1b：**Risk R3 全解碼**（info.json/modality.json/tasks.jsonl 實測——見 Phase 11 P11.3）；isaacsim_left 總量 18,000 ep/101GB → pilot 用 chunk-000 子集（~6GB）背景下載中；**R6 agent** 實作 real-mode adapter（av 影片解碼、43-joint 組裝、joints_vel 有限差分、com placeholder 誠實標記、subgoal_annotations 誠實 null）。E2：server mock smoke **9/9 OK**——stage_s 修 encode 路徑 numpy→torch lazy 转换＋補 3 個回歸測試（此前 0 覆蓋，server smoke 抓出潜在 bug 的典型案例）；stage_b/c 首輪 FAIL 非崩潰（180s timeout 過短，epochs=3 重跑通過）。本機雙環境 422p/63s＋563p/1s、smoke 46/46。Push 鏈：79a2ded→7577614。
