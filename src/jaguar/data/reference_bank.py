@@ -5,22 +5,53 @@ For each segmented sub-task, the latent at the segment boundary is the
 trains against these (RAG-1) and Stage V audits against held-out ones
 (R1/R2). Automatic segmentation is the weakest link — human QC (κ≥0.7) is
 the guard, with fallback to a human-annotated subset (500 trajectories).
+
+Storage (W4/P10.6, INTERFACES §7.3): HuggingFace ``datasets`` directory —
+:meth:`ReferenceBank.save` / :meth:`ReferenceBank.load` map to
+``Dataset.save_to_disk`` / ``Dataset.load_from_disk``; the legacy ``.npz``
+format is retired. In-memory logic (build / split / QC / RAG accessors)
+keeps its numpy internals and signatures unchanged (§7.3).
 """
 
 from __future__ import annotations
 
-import json
+import shutil
 from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
+import datasets
 import numpy as np
 
 __all__ = ["ReferenceRecord", "ReferenceBank"]
 
 # A VLM namer maps (segment latents, task instruction) → sub-task text.
 VlmNamer = Callable[[np.ndarray, str], str]
+
+# Synthetic 产出 MOCK 标签（INTERFACES §7.4；与 data/ 兄弟模块同一字串）。
+MOCK_LABEL = "MOCK — pipeline check only, not research results"
+
+# Canonical HF datasets row schema（INTERFACES §7.3）：ReferenceRecord 欄位＋
+# z 陣列 flatten 為 ``Sequence(float32)``＋shape 欄位（``z_*_shape``）。
+# 實測選擇（datasets 5.2.0，本機驗證）：可變長度 Sequence＋shape 欄位——
+# 各 record 的 P·d 可能不同（不同 encoder 組態），float32 roundtrip 位元精确；
+# 定長 Sequence 則需要全域一致的 P·d，contract 未保證此事。
+_BANK_FEATURES = datasets.Features(
+    {
+        "trajectory_id": datasets.Value("string"),
+        "task_id": datasets.Value("string"),
+        "scene_id": datasets.Value("string"),
+        "subtask_index": datasets.Value("int64"),
+        "subtask_text": datasets.Value("string"),
+        "start": datasets.Value("int64"),
+        "end": datasets.Value("int64"),
+        "z_context": datasets.Sequence(datasets.Value("float32")),
+        "z_boundary": datasets.Sequence(datasets.Value("float32")),
+        "z_context_shape": datasets.Sequence(datasets.Value("int64")),
+        "z_boundary_shape": datasets.Sequence(datasets.Value("int64")),
+    }
+)
 
 
 @dataclass
@@ -243,61 +274,125 @@ class ReferenceBank:
             )
         return out
 
-    # -- persistence ----------------------------------------------------------
+    # -- persistence (HF datasets；INTERFACES §7.3，W4/P10.6) ------------------
 
-    def save(self, path: str | Path) -> None:
-        """Save the bank to a compressed ``.npz`` (arrays + JSON metadata).
+    def save(self, path: str | Path, mock: bool = False) -> None:
+        """Save the bank as a HuggingFace ``datasets`` directory (§7.3).
+
+        Row schema：ReferenceRecord 標量欄位＋``z_context``/``z_boundary``
+        flatten 為 ``Sequence(float32)``＋``z_context_shape``/
+        ``z_boundary_shape`` shape 欄位（原 ``(P, d)``）。
 
         Args:
-            path: Destination file.
+            path: Destination directory（已存在時先清空——重存语义與舊 npz
+                覆寫一致；datasets ``save_to_disk`` 不會清除殘留 shard）。
+            mock: 標記為 synthetic 产出（``info.description``＝MOCK_LABEL，
+                INTERFACES §7.4）。
         """
         path = Path(path)
+        if path.suffix == ".npz":
+            raise ValueError(
+                f"{path}: .npz 格式已退役（W4/P10.6，INTERFACES §7.3）——"
+                "請改存 HuggingFace datasets 目錄（save_to_disk）。"
+            )
+        if path.exists():
+            if path.is_dir():
+                shutil.rmtree(path)
+            else:
+                path.unlink()
         path.parent.mkdir(parents=True, exist_ok=True)
-        meta = [
+        rows = [
             {
                 "trajectory_id": r.trajectory_id,
                 "task_id": r.task_id,
                 "scene_id": r.scene_id,
-                "subtask_index": r.subtask_index,
+                "subtask_index": int(r.subtask_index),
                 "subtask_text": r.subtask_text,
-                "start": r.start,
-                "end": r.end,
+                "start": int(r.start),
+                "end": int(r.end),
+                "z_context": np.asarray(r.z_context, dtype=np.float32).ravel().tolist(),
+                "z_boundary": np.asarray(r.z_boundary, dtype=np.float32).ravel().tolist(),
+                "z_context_shape": list(np.asarray(r.z_context).shape),
+                "z_boundary_shape": list(np.asarray(r.z_boundary).shape),
             }
             for r in self.records
         ]
-        np.savez_compressed(
-            path,
-            z_boundary=np.stack([r.z_boundary for r in self.records]),
-            z_context=np.stack([r.z_context for r in self.records]),
-            meta_json=np.array(json.dumps(meta)),
-        )
+        ds = _records_to_dataset(rows)
+        if mock:
+            ds.info.description = MOCK_LABEL
+        ds.save_to_disk(str(path))
 
     @classmethod
     def load(cls, path: str | Path) -> "ReferenceBank":
-        """Load a bank saved by :meth:`save`.
+        """Load a bank saved by :meth:`save` from an HF datasets directory.
 
         Args:
-            path: Source ``.npz`` file.
+            path: Directory written by ``Dataset.save_to_disk``.
 
         Returns:
-            Reconstructed :class:`ReferenceBank`.
+            Reconstructed :class:`ReferenceBank`（z 陣列還原為 ``(P, d)``
+            float32 ndarray；列顺序與存檔一致）。
+
+        Raises:
+            ValueError: 若 ``path`` 為 ``.npz`` 檔（格式已退役，
+                W4/P10.6，INTERFACES §7.3）——附迁移说明。
+            FileNotFoundError: 若 ``path`` 不存在。
         """
-        data = np.load(Path(path), allow_pickle=False)
-        meta = json.loads(str(data["meta_json"]))
-        records = [
-            ReferenceRecord(
-                trajectory_id=m["trajectory_id"],
-                task_id=m["task_id"],
-                scene_id=m["scene_id"],
-                subtask_index=m["subtask_index"],
-                subtask_text=m["subtask_text"],
-                start=m["start"],
-                end=m["end"],
-                z_context=zc,
-                z_boundary=zb,
+        path = Path(path)
+        if path.suffix == ".npz":
+            raise ValueError(
+                f"{path}: .npz 格式已退役（W4/P10.6，INTERFACES §7.3）。"
+                "迁移：以舊 npz 重跑 Stage S（build_reference_bank_from_dataset"
+                " → save_stage_s_outputs）改存 HF datasets 目錄；下游"
+                " ReferenceBank.load 現在只接受 save_to_disk 產出的目錄。"
             )
-            for m, zc, zb in zip(
-                meta, data["z_context"], data["z_boundary"]
+        if not path.exists():
+            raise FileNotFoundError(f"reference bank directory not found: {path}")
+        # 空 bank（0 列）實測（datasets 5.2.0）：save_to_disk 只寫
+        # state.json＋dataset_info.json、無 arrow shard，load_from_disk 會
+        # IndexError——此處偵測空目錄直接回傳空 bank（held-out split 可能為空）。
+        if (path / "dataset_info.json").exists() and not any(path.glob("*.arrow")):
+            return cls([])
+        ds = datasets.Dataset.load_from_disk(str(path))
+        records: List[ReferenceRecord] = []
+        for row in ds:
+            zc = np.asarray(row["z_context"], dtype=np.float32).reshape(
+                tuple(row["z_context_shape"])
             )
-        ]
+            zb = np.asarray(row["z_boundary"], dtype=np.float32).reshape(
+                tuple(row["z_boundary_shape"])
+            )
+            records.append(
+                ReferenceRecord(
+                    trajectory_id=row["trajectory_id"],
+                    task_id=row["task_id"],
+                    scene_id=row["scene_id"],
+                    subtask_index=int(row["subtask_index"]),
+                    subtask_text=row["subtask_text"],
+                    start=int(row["start"]),
+                    end=int(row["end"]),
+                    z_context=zc,
+                    z_boundary=zb,
+                )
+            )
         return cls(records)
+
+
+def _records_to_dataset(rows: List[dict]) -> datasets.Dataset:
+    """Build a schema-fixed :class:`datasets.Dataset` from bank rows.
+
+    空 bank 走 ``from_dict`` 空欄位路徑：datasets 5.2.0 的
+    ``from_list([], features=...)`` 會因 empty table 推論失敗而 raise
+    （本機實測），空列 dict 則可正常 build＋save。
+
+    Args:
+        rows: 已 flatten 的 row dicts（見 :meth:`ReferenceBank.save`）。
+
+    Returns:
+        Schema 固定為 :data:`_BANK_FEATURES` 的 Dataset。
+    """
+    if rows:
+        return datasets.Dataset.from_list(rows, features=_BANK_FEATURES)
+    return datasets.Dataset.from_dict(
+        {name: [] for name in _BANK_FEATURES}, features=_BANK_FEATURES
+    )

@@ -444,12 +444,14 @@ def test_infonce_torch_matches_numpy_and_gradients():
 def test_one_step_goal_estimate_mode_and_grads():
     """One-step Euler estimate is differentiable into the LGF (§5.7 velocity)."""
     torch = pytest.importorskip("torch")
-    from jaguar.models.lgf import LatentGoalFlow
+    from jaguar.modeling.configuration_jaguar import JaguarLGFConfig
+    from jaguar.modeling.modeling_lgf import LatentGoalFlow
     from jaguar.training.stage_d_rag import _one_step_goal_estimate
 
     torch.manual_seed(12)
-    lgf = LatentGoalFlow(patch_dim=8, num_patches=4, subtask_dim=6, env_dim=3,
-                         hidden=16, depth=1, heads=4)
+    lgf = LatentGoalFlow(JaguarLGFConfig(
+        patch_dim=8, num_patches=4, subtask_dim=6, env_dim=3,
+        hidden=16, depth=1, heads=4))
     z_t = torch.randn(2, 4, 8)
     emb = torch.randn(2, 6)
     env = torch.randn(2, 3)

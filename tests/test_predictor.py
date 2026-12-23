@@ -1,7 +1,10 @@
-"""Predictor tests (proposal §4.2, §5.2; INTERFACES §4.1).
+"""Predictor tests (proposal §4.2, §5.2; INTERFACES §4.1, §6.3).
 
 Torch-gated: the whole module skips where torch is absent
-(`pytest.importorskip` at module top, per INTERFACES §0.3).
+(`pytest.importorskip` at module top, per INTERFACES §0.3). W4 refactor:
+models are constructed from :class:`JaguarPredictorConfig` via
+``jaguar.modeling.modeling_predictor`` (transformers style, INTERFACES §6).
+Every legacy test case (shapes, known values, gradient flows) is preserved.
 """
 
 from __future__ import annotations
@@ -9,8 +12,10 @@ from __future__ import annotations
 import pytest
 
 torch = pytest.importorskip("torch")
+pytest.importorskip("transformers")
 
-from jaguar.models.predictor import (  # noqa: E402
+from jaguar.modeling.configuration_jaguar import JaguarPredictorConfig  # noqa: E402
+from jaguar.modeling.modeling_predictor import (  # noqa: E402
     ActionConditionedPredictor,
     isotropic_gaussian_loss,
     multi_step_rollout_loss,
@@ -32,19 +37,31 @@ SMALL = dict(
 )
 
 
-def _make_model(**overrides) -> ActionConditionedPredictor:
-    """Build a small predictor with a fixed seed.
+def _make_config(**overrides) -> JaguarPredictorConfig:
+    """Build a small predictor config with keyword overrides.
 
     Args:
-        **overrides: Constructor keyword overrides.
+        **overrides: Config keyword overrides.
+
+    Returns:
+        ``JaguarPredictorConfig`` instance.
+    """
+    cfg = dict(SMALL)
+    cfg.update(overrides)
+    return JaguarPredictorConfig(**cfg)
+
+
+def _make_model(**overrides) -> ActionConditionedPredictor:
+    """Build a small predictor from config with a fixed seed.
+
+    Args:
+        **overrides: Config keyword overrides.
 
     Returns:
         Seeded ``ActionConditionedPredictor`` in train mode.
     """
     torch.manual_seed(0)
-    cfg = dict(SMALL)
-    cfg.update(overrides)
-    return ActionConditionedPredictor(**cfg)
+    return ActionConditionedPredictor(_make_config(**overrides))
 
 
 def _inputs(batch: int = 2, k: int = 4):
@@ -65,6 +82,92 @@ def _inputs(batch: int = 2, k: int = 4):
     proprio = torch.randn(batch, k, SMALL["proprio_dim"], generator=g)
     feas = torch.randn(batch, k, SMALL["feas_dim"], generator=g)
     return z_ctx, actions, proprio, feas
+
+
+# ---------------------------------------------------------------------------
+# config-first construction (INTERFACES §6.3) + round-trips
+# ---------------------------------------------------------------------------
+
+
+def test_config_round_trip_to_dict_from_dict():
+    """JaguarPredictorConfig survives to_dict → from_dict unchanged (§6.2)."""
+    cfg = JaguarPredictorConfig(
+        patch_dim=32, num_patches=16, hidden=32, depth=1, heads=2,
+        M=2, context_window=2, horizon=4,
+    )
+    d = cfg.to_dict()
+    cfg2 = JaguarPredictorConfig.from_dict(d)
+    assert cfg2.model_type == "jaguar_predictor"
+    assert cfg2.patch_dim == 32
+    assert cfg2.num_patches == 16
+    assert cfg2.action_dim == 78  # default preserved through round-trip
+    assert cfg2.proprio_dim == 256
+    assert cfg2.feas_dim == 3
+    assert cfg2.hidden == 32
+    assert cfg2.depth == 1
+    assert cfg2.heads == 2
+    assert cfg2.M == 2
+    assert cfg2.context_window == 2
+    assert cfg2.horizon == 4
+    assert cfg2.use_rope is True and cfg2.adaln is True
+
+
+def test_config_validation_lives_in_config():
+    """Hyperparameter validation moved from the model into the config (§6.2)."""
+    with pytest.raises(ValueError):
+        JaguarPredictorConfig(hidden=17, heads=4)  # hidden % heads != 0
+    with pytest.raises(ValueError):
+        JaguarPredictorConfig(depth=0)
+
+
+def test_task_example_config_forward():
+    """The task's example config builds and runs the full forward contract."""
+    torch.manual_seed(0)
+    config = JaguarPredictorConfig(
+        patch_dim=32, num_patches=16, hidden=32, depth=1, heads=2,
+        M=2, context_window=2, horizon=4,
+    )
+    model = ActionConditionedPredictor(config)
+    g = torch.Generator().manual_seed(3)
+    z_ctx = torch.randn(2, 2, 16, 32, generator=g)
+    actions = torch.randn(2, 4, config.action_dim, generator=g)
+    proprio = torch.randn(2, 4, config.proprio_dim, generator=g)
+    feas = torch.randn(2, 4, config.feas_dim, generator=g)
+    out = model(z_ctx, actions, proprio, feas)
+    assert out["pred_z"].shape == (2, 2, 4, 16, 32)
+    assert out["log_sigma"].shape == (2, 4, 16, 32)
+    assert out["com_traj"].shape == (2, 4, 3)
+    assert out["base_vel"].shape == (2, 4, 3)
+    assert torch.isfinite(out["pred_z"]).all()
+
+
+def test_save_pretrained_from_pretrained_round_trip(tmp_path):
+    """save_pretrained → from_pretrained reproduces outputs exactly (§6.3)."""
+    model = _make_model()
+    z_ctx, actions, proprio, feas = _inputs(batch=1, k=2)
+    ref = model(z_ctx, actions, proprio, feas)["pred_z"]
+    model.save_pretrained(tmp_path)
+    loaded = ActionConditionedPredictor.from_pretrained(tmp_path)
+    assert isinstance(loaded.config, JaguarPredictorConfig)
+    out = loaded(z_ctx, actions, proprio, feas)["pred_z"]
+    assert torch.allclose(ref, out, atol=1e-6)
+
+
+def test_custom_inits_applied():
+    """_init_weights customizations: adaLN-zero modulation + RoPE tables (§6.3)."""
+    model = _make_model()
+    # adaLN-zero: decoder modulation projections start at exact zero.
+    for block in model.dec_blocks:
+        ada_lin = getattr(block, "ada_lin", None)
+        assert ada_lin is not None
+        assert torch.all(ada_lin.weight == 0)
+        assert torch.all(ada_lin.bias == 0)
+    # RoPE frequency tables filled (deterministic non-persistent buffers).
+    assert model.rope_cos.shape == (SMALL["num_patches"], model.head_dim // 2)
+    assert torch.isfinite(model.rope_cos).all() and torch.isfinite(model.rope_sin).all()
+    assert model.rope_cos.abs().sum() > 0
+    # Frame embedding initialized (normal std=0.02), not left at zeros.
+    assert model.frame_emb.abs().sum() > 0
 
 
 # ---------------------------------------------------------------------------
@@ -96,7 +199,11 @@ def test_forward_variable_horizon():
 
 
 def test_forward_rejects_bad_shapes():
-    """Shape violations raise ValueError (contract enforcement)."""
+    """Shape violations raise ValueError (contract enforcement).
+
+    Includes the server-verification proprio fix: proprio must be
+    (B, K, proprio_dim) — a wrong K is rejected, not silently accepted.
+    """
     model = _make_model()
     z_ctx, actions, proprio, feas = _inputs()
     with pytest.raises(ValueError):
@@ -104,7 +211,9 @@ def test_forward_rejects_bad_shapes():
     with pytest.raises(ValueError):
         model(z_ctx, actions[:, :, :2], proprio, feas)  # wrong action_dim
     with pytest.raises(ValueError):
-        model(z_ctx, actions, proprio[:, :1], feas)  # wrong proprio_dim
+        model(z_ctx, actions, proprio[:, :1], feas)  # wrong proprio K
+    with pytest.raises(ValueError):
+        model(z_ctx, actions, proprio[:, :, :1], feas)  # wrong proprio_dim
     with pytest.raises(ValueError):
         model(z_ctx[:, :, :3], actions, proprio, feas)  # wrong num_patches
     with pytest.raises(ValueError):
@@ -277,7 +386,10 @@ def test_multi_step_rollout_loss_known_value():
 
 
 def test_multi_step_rollout_loss_weights_and_shape():
-    """Per-step weights apply; shape mismatches raise."""
+    """Per-step weights apply; shape mismatches raise.
+
+    targets_z is strictly 4-dim (B, K, P, d) per the contract.
+    """
     pred = torch.zeros(2, 2, 3, 4, 5)
     target = torch.randn(2, 3, 4, 5)
     loss = multi_step_rollout_loss(pred, target, weights=torch.tensor([1.0, 0.0, 0.0]))
@@ -287,6 +399,8 @@ def test_multi_step_rollout_loss_weights_and_shape():
         multi_step_rollout_loss(pred, target, weights=torch.tensor([1.0, 0.0]))
     with pytest.raises(ValueError):
         multi_step_rollout_loss(pred, target[:, :2])
+    with pytest.raises(ValueError):
+        multi_step_rollout_loss(pred, target.unsqueeze(1))  # 5-dim targets rejected
 
 
 def test_isotropic_gaussian_loss_known_values():

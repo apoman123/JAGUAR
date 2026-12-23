@@ -1,4 +1,11 @@
-"""J1-B: spatially decomposed, risk-aware energy function (proposal §4.3, §5.3).
+"""J1-B: spatially decomposed, risk-aware energy function — transformers-style
+package placement, torch-tolerant by design (proposal §4.3, §5.3).
+
+W4 自 ``jaguar.models.energy`` 迁移（INTERFACES §6.4 例外条款）：本模块**不是**
+PreTrainedModel——能量函数无可学习参数，且必须维持 numpy mirror 契约
+（§0.3 torch-tolerant）。``JaguarEnergyConfig`` 仅供复合 config 序列化；
+类别本体维持 kwargs API（``lam``/``mu``/``nu``/``dist``）并接受可选的
+duck-typed config 第一位置参数（``getattr(config, "lam"/"mu"/"nu"/"dist")``）。
 
 Per-planning-step formalization (proposal §5.3; the horizon-level discounted
 sum ``Σ_k γ^k [·]`` shown in §5.3 is the caller's — e.g. the planner's —
@@ -29,21 +36,30 @@ proposal §8.11 discipline — never reported as achieved).
 
 **Proposition 0** (proposal §5.3): with ``R=1``, ``Ω_1`` = all-ones,
 ``dist="l1"`` and ``lam=mu=nu=0``, the energy degenerates *exactly* to the
-V-JEPA 2-AC global L1 energy ``mean(|pred_z − z_g|)`` (``vjepa2ac_l1_energy_np``);
-verified numerically in ``tests/test_energy.py``.
+V-JEPA 2-AC global L1 energy ``mean(|pred_z − z_g|)``
+(``vjepa2ac_l1_energy_np``); verified numerically in ``tests/test_energy.py``.
 
 Call convention (INTERFACES §5.1): planners call ``forward`` **positionally**
 as ``energy_fn(pred_z, goal, region_weights, ensemble_var, feasibility,
 balance)`` — the argument order is a hard contract.
 
-torch discipline (INTERFACES §0.3): this module imports and runs **without
-torch** — ``spatial_energy_np`` / ``vjepa2ac_l1_energy_np`` are the torch-free
-reference path (used by the local Proposition 0 tests).
+torch discipline (INTERFACES §0.3, §6.4): this module imports and runs
+**without torch** — ``spatial_energy_np`` / ``vjepa2ac_l1_energy_np`` are the
+torch-free reference path (used by the local Proposition 0 tests).
 ``SpatialDecomposedEnergy`` subclasses ``torch.nn.Module`` when torch is
 importable at module-load time; otherwise it degrades to a plain (still
 callable) class whose ``forward`` lazily re-imports torch. If the module is
-imported before torch in a torch-capable process, import ``jaguar.models.energy``
-after torch (or rely on ``forward``) to get full ``nn.Module`` machinery.
+imported before torch in a torch-capable process, import
+``jaguar.modeling.modeling_energy`` after torch (or rely on ``forward``) to
+get full ``nn.Module`` machinery.
+
+Server-verification round fixes kept verbatim:
+- dtype unification: side inputs (goal / region masks / ensemble_var /
+  feasibility / balance) are cast to ``pred_z.dtype`` — numpy float64 masks
+  × torch float32 latents must not raise.
+- ``(B, R)`` / ``(B,)`` broadcast: per-sample region weights divide by the
+  per-sample mask mass with an explicit ``unsqueeze(-1)``, and the
+  zero-mass guard uses ``torch.where`` on the ``(B,)`` total.
 """
 
 from __future__ import annotations
@@ -73,6 +89,13 @@ DIST_OPTIONS = ("l1", "smooth_l1", "l2")
 FEAS_MARGIN_FLOOR: float = 0.0
 FEAS_ERR_MAX: float = 1.0
 BALANCE_FLOOR: float = 0.0
+
+# Class defaults (INTERFACES §3 models.energy namespace; 【目標】 placeholders
+# pending pilot calibration — proposal §8.11).
+_DEFAULT_LAM = 1.0
+_DEFAULT_MU = 1.0
+_DEFAULT_NU = 1.0
+_DEFAULT_DIST = "l1"
 
 
 # ---------------------------------------------------------------------------
@@ -334,7 +357,8 @@ def _region_term_torch(pred_z, goal, region_weights, dist: str):
     den = region_weights.sum(dim=-1)  # (B, R)
     total = den.sum(dim=-1)  # (B,)
     region_dist = num / den.clamp_min(1e-12)
-    omega = den / total.clamp_min(1e-12).unsqueeze(-1)  # (B, R) / (B, 1)
+    # (B, R) / (B, 1) broadcast — server-verification round fix。
+    omega = den / total.clamp_min(1e-12).unsqueeze(-1)
     term = (omega * region_dist).sum(dim=-1)
     return torch.where(total > 0.0, term, torch.zeros_like(term))
 
@@ -375,31 +399,72 @@ class SpatialDecomposedEnergy(_ModuleBase):
     region goal match, ``lam``·ensemble variance (N3 risk), ``mu``·feasibility
     hinge (J0 §5.8), ``nu``·balance hinge (CoM). Subclasses ``torch.nn.Module``
     when torch is importable at module-load time; otherwise degrades to a
-    plain callable class (torch-free import, INTERFACES §0.3).
+    plain callable class (torch-free import, INTERFACES §0.3 / §6.4).
 
     The class carries no learnable parameters — ``lam``/``mu``/``nu``/``dist``
-    are configuration (INTERFACES §3 ``models.energy`` namespace).
+    are configuration (INTERFACES §3 ``models.energy`` namespace). It is
+    deliberately **not** a :class:`~transformers.PreTrainedModel` (§6.4
+    exception): an optional duck-typed config may be passed as the first
+    positional argument (``getattr(config, "lam"/"mu"/"nu"/"dist")`` — e.g.
+    :class:`~jaguar.modeling.configuration_jaguar.JaguarEnergyConfig`), but
+    the kwargs API is preserved.
+
+    Resolution order per parameter: explicit kwarg > config attribute >
+    class default (``lam=mu=nu=1.0``, ``dist="l1"`` — 【目標】 placeholders
+    pending pilot calibration, proposal §8.11).
     """
 
-    def __init__(self, lam: float = 1.0, mu: float = 1.0, nu: float = 1.0, dist: str = "l1") -> None:
+    def __init__(
+        self,
+        config: Any | None = None,
+        lam: float | None = None,
+        mu: float | None = None,
+        nu: float | None = None,
+        dist: str | None = None,
+    ) -> None:
         """Configure term weights and the per-patch distance function.
 
         Args:
-            lam: Weight of the ensemble-variance (risk) term.
-            mu: Weight of the feasibility penalty term.
-            nu: Weight of the balance penalty term.
-            dist: Per-patch distance in ``DIST_OPTIONS``.
+            config: Optional duck-typed configuration object exposing ``lam``,
+                ``mu``, ``nu`` and/or ``dist`` attributes (e.g.
+                ``JaguarEnergyConfig``). Missing attributes fall back to the
+                kwargs / class defaults.
+            lam: Weight of the ensemble-variance (risk) term; overrides the
+                config value when given.
+            mu: Weight of the feasibility penalty term; overrides the config
+                value when given.
+            nu: Weight of the balance penalty term; overrides the config
+                value when given.
+            dist: Per-patch distance in ``DIST_OPTIONS``; overrides the
+                config value when given.
 
         Raises:
+            TypeError: If ``config`` is a bare number/string (the first
+                positional argument is the config; term weights are keywords).
             ValueError: If ``dist`` is not in ``DIST_OPTIONS``.
         """
         super().__init__()
-        if dist not in DIST_OPTIONS:
-            raise ValueError(f"dist must be one of {DIST_OPTIONS}, got {dist!r}")
-        self.lam = float(lam)
-        self.mu = float(mu)
-        self.nu = float(nu)
-        self.dist = dist
+        if config is not None and isinstance(config, (int, float, str)):
+            raise TypeError(
+                "SpatialDecomposedEnergy: the first positional argument is an "
+                "optional duck-typed config object; pass term weights "
+                "(lam/mu/nu/dist) as keywords"
+            )
+
+        def resolve(name: str, value: Any, default: Any) -> Any:
+            # 显式 kwargs > config 属性 > 类别默认（§6.4）。
+            if value is not None:
+                return value
+            if config is not None:
+                return getattr(config, name, default)
+            return default
+
+        self.lam = float(resolve("lam", lam, _DEFAULT_LAM))
+        self.mu = float(resolve("mu", mu, _DEFAULT_MU))
+        self.nu = float(resolve("nu", nu, _DEFAULT_NU))
+        self.dist = str(resolve("dist", dist, _DEFAULT_DIST))
+        if self.dist not in DIST_OPTIONS:
+            raise ValueError(f"dist must be one of {DIST_OPTIONS}, got {self.dist!r}")
 
     def forward(
         self,
@@ -456,6 +521,7 @@ class SpatialDecomposedEnergy(_ModuleBase):
 
         # dtype unification: numpy callers hand float64 masks while torch
         # callers hand float32 latents — side inputs follow pred's dtype.
+        # (server-verification round fix, kept verbatim.)
         if g.dtype != pred.dtype:
             g = g.to(pred.dtype)
         w = w.to(pred.dtype)

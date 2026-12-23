@@ -5,17 +5,17 @@ space is *isomorphic* to the SONIC token interface (64 motion + 14 finger;
 66 with the binary-hand switch), so the trajectories feed training directly
 (§7 Stage C: 動作空間同構→資料直用). Scope per plan P6.4:
 
-- :class:`~jaguar.models.predictor.ActionConditionedPredictor` — multi-step
+- :class:`~jaguar.modeling.modeling_predictor.ActionConditionedPredictor` — multi-step
   rollout loss (§5.2) + isotropic Gaussian constraint (LeWAM anti-collapse,
   §5.2) + balance-aware proprio-future heads (CoM trajectory, base velocity;
   §4.2). Training is teacher-forced from the true W=3 context window; the
   autoregressive stop-gradient recursion (``ŷ_{t+k+1}=P(sg(ŷ_{t+k}), a)``)
   lives in ``rollout()`` and is exercised by the planner at inference.
-- :class:`~jaguar.models.flow_policy.FlowPolicyHead` — conditional flow
+- :class:`~jaguar.modeling.modeling_flow_policy.FlowPolicyHead` — conditional flow
   matching on demonstration action chunks (§5.4(i)). The cond dict carries
   all five keys (INTERFACES §2/§4.3); ``goal`` is the chunk-end latent proxy
   during Stage C (the reference-goal flow arrives with Stage D RAG, §7.2).
-- :class:`~jaguar.models.heads.FeasibilityHead` — the J0 uplink supervised
+- :class:`~jaguar.modeling.modeling_heads.FeasibilityHead` — the J0 uplink supervised
   from tracker internal state (§4.7, report layout
   ``[balance_margin, envelope_shortfall, tracking_error]``). Mock mode uses
   a deterministic synthetic tracker-state proxy; the real tracker fields are
@@ -950,12 +950,18 @@ class StageCJ1Trainer:
             action_dim: 78 (66 with binary hand).
         """
         p = self.params
-        from jaguar.models.flow_policy import FlowPolicyHead
-        from jaguar.models.heads import FeasibilityHead
-        from jaguar.models.predictor import ActionConditionedPredictor
-        from jaguar.representation.encoders import ProprioEncoder
+        from jaguar.modeling.configuration_jaguar import (
+            JaguarFeasibilityHeadConfig,
+            JaguarFlowPolicyConfig,
+            JaguarPredictorConfig,
+            JaguarProprioEncoderConfig,
+        )
+        from jaguar.modeling.modeling_encoders import ProprioEncoder
+        from jaguar.modeling.modeling_flow_policy import FlowPolicyHead
+        from jaguar.modeling.modeling_heads import FeasibilityHead
+        from jaguar.modeling.modeling_predictor import ActionConditionedPredictor
 
-        predictor = ActionConditionedPredictor(
+        predictor = ActionConditionedPredictor(JaguarPredictorConfig(
             patch_dim=patch_dim,
             num_patches=num_patches,
             action_dim=action_dim,
@@ -969,11 +975,11 @@ class StageCJ1Trainer:
             horizon=p.horizon,
             use_rope=p.pred_rope,
             adaln=p.pred_adaln,
-        )
+        ))
         # cond_dim 以實際管線寬度釘死（canonical ViT-L：384+384+256+256+64=1344），
         # 避免訓練中途重建 cond projections（wave-1 整合備註）。
         cond_total = 2 * patch_dim + SUBTASK_DIM + PROPRIO_DIM + ENV_DIM
-        flow_policy = FlowPolicyHead(
+        flow_policy = FlowPolicyHead(JaguarFlowPolicyConfig(
             action_dim=action_dim,
             chunk=CHUNK_H,
             cond_dim=cond_total,
@@ -981,14 +987,14 @@ class StageCJ1Trainer:
             depth=p.flow_depth,
             heads=p.flow_heads,
             beta_s=p.beta_s,
-        )
-        feasibility_head = FeasibilityHead(
+        ))
+        feasibility_head = FeasibilityHead(JaguarFeasibilityHeadConfig(
             state_dim=p.feas_state_dim, hidden=p.feas_hidden, out_dim=p.feas_out_dim
-        )
+        ))
         # ProprioEncoder 可訓練（§4.2 codec；凍結的只有視覺 encoder）
-        proprio_encoder = ProprioEncoder(
+        proprio_encoder = ProprioEncoder(JaguarProprioEncoderConfig(
             num_joints=29, base_dim=6, com_dim=3, hidden=256, out_dim=PROPRIO_DIM
-        )
+        ))
         self.models = {
             "predictor": predictor,
             "flow_policy": flow_policy,
@@ -1108,7 +1114,7 @@ class StageCJ1Trainer:
         torch = self._torch
         fn = torch.nn.functional
         p = self.params
-        from jaguar.models.predictor import (
+        from jaguar.modeling.modeling_predictor import (
             isotropic_gaussian_loss,
             multi_step_rollout_loss,
         )

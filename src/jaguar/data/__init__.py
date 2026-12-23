@@ -1,19 +1,28 @@
-"""Data pipeline (proposal §7): LocoMan dataset, human video, Stage S
-segmentation, and the reference latent bank. All torch-free (contract
-INTERFACES §0.3); torch conversion is the trainer's job.
+"""Data pipeline (proposal §7): HF-datasets-format LocoMan/human-video
+datasets, Stage S segmentation, and the reference latent bank (INTERFACES
+§7). All modules are torch-free (contract §0.3); torch conversion is the
+trainer's job.
 """
 
 from jaguar.data.human_video import (
     MOCK_LABEL,
     HumanVideoDataset,
+    build_synthetic_human_video,
+    human_video_features,
     latent_action_pseudo_labels,
 )
 from jaguar.data.locoman_dataset import (
+    LOCOMAN_HUB_ID,
     CATEGORIES,
     TaskSpec,
     LocoManCollator,
     LocoManDataset,
+    LocoManMappingError,
     LocoManTaskRegistry,
+    build_synthetic_locoman,
+    load_locoman,
+    locoman_features,
+    map_lerobot_v21_columns,
 )
 from jaguar.data.reference_bank import ReferenceBank, ReferenceRecord
 from jaguar.data.segmentation import (
@@ -29,21 +38,29 @@ from jaguar.data.stage_s import (
 )
 
 __all__ = [
+    "LOCOMAN_HUB_ID",
     "CATEGORIES",
-    "TaskSpec",
-    "LocoManCollator",
-    "LocoManDataset",
-    "LocoManTaskRegistry",
     "MOCK_LABEL",
-    "HumanVideoDataset",
-    "latent_action_pseudo_labels",
+    "Segment",
+    "TaskSpec",
     "ReferenceBank",
     "ReferenceRecord",
-    "Segment",
-    "frame_distances",
-    "cusum_change_points",
+    "LocoManCollator",
+    "LocoManDataset",
+    "LocoManMappingError",
+    "LocoManTaskRegistry",
+    "HumanVideoDataset",
     "bocpd_change_points",
-    "segment_trajectories",
+    "build_synthetic_human_video",
+    "build_synthetic_locoman",
     "build_reference_bank_from_dataset",
+    "cusum_change_points",
+    "frame_distances",
+    "human_video_features",
+    "latent_action_pseudo_labels",
+    "load_locoman",
+    "locoman_features",
+    "map_lerobot_v21_columns",
     "save_stage_s_outputs",
+    "segment_trajectories",
 ]

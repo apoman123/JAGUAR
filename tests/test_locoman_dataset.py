@@ -1,11 +1,14 @@
-"""Tests for jaguar.data.locoman_dataset (proposal §7 Stage C, §8.1; plan P5.1).
+"""Tests for jaguar.data.locoman_dataset (proposal §7 Stage C, §8.1; plan P5.1/P10.5).
 
-Pure numpy — no torch required (INTERFACES §0.3). Synthetic data exercised
-here is MOCK — pipeline check only, not research results.
+Pure numpy + HF datasets — no torch required (INTERFACES §0.3/§7.4). Synthetic
+data exercised here is MOCK — pipeline check only, not research results.
 
 Covers: registry counts (36 tasks, 6 per category, harness slicing),
 synthetic sample contract (field names/shapes/dtypes), determinism,
-binary-hand switch (78→66), real-mode error paths, collator stacking.
+binary-hand switch (78→66), real-mode error paths, collator stacking,
+plus W4 HF-datasets layers (canonical Features, build_synthetic_locoman,
+load_locoman LeRobot v2.1 mapping, .hf_dataset/save_to_disk/load_from_disk,
+constants re-export from jaguar.constants).
 """
 
 from __future__ import annotations
@@ -24,9 +27,15 @@ from jaguar.data.locoman_dataset import (
     SONIC_DIM,
     LocoManCollator,
     LocoManDataset,
+    LocoManMappingError,
     LocoManTaskRegistry,
     TaskSpec,
+    build_synthetic_locoman,
+    load_locoman,
+    locoman_features,
+    map_lerobot_v21_columns,
 )
+from jaguar.constants import ACTION_DIM, BINARY_ACTION_DIM, CHUNK
 
 # Small images keep the synthetic tests fast; the real contract size
 # (3, 376, 672) is checked separately in test_default_image_size.
@@ -384,3 +393,216 @@ def test_collator_errors():
     bad_dim["action"] = s["action"][0]
     with pytest.raises(ValueError):
         collate([bad_dim])
+
+
+# -- W4: HF datasets storage layer (INTERFACES §7.1; plan P10.5) ----------------
+
+
+def test_constants_reexported_from_jaguar_constants():
+    # INTERFACES §7.4：jaguar/constants.py 是唯一 source；模块须 import 而非重复定义。
+    from jaguar.data import locoman_dataset as mod
+
+    assert mod.SONIC_DIM == SONIC_DIM == 64
+    assert mod.FINGER_DIM == FINGER_DIM == 14
+    assert mod.BINARY_HAND_DIM == BINARY_HAND_DIM == 2
+    assert mod.CHUNK_H == CHUNK == 16
+    assert ACTION_DIM == 78 and BINARY_ACTION_DIM == 66
+
+
+def test_locoman_features_schema():
+    feats = locoman_features()
+    assert set(feats) == {
+        "image",
+        "proprio",
+        "action",
+        "language",
+        "task_id",
+        "scene_id",
+        "trajectory_id",
+        "subgoal_annotations",
+    }
+    # image 为 PIL 存储（Image()）
+    assert feats["image"].id is None  # Image feature；仅验证可编码
+    # proprio：dict-of-Sequences，定长
+    assert set(feats["proprio"]) == {"joints_pos", "joints_vel", "base_pose", "com"}
+    # action：定长嵌套 Sequence(float32)
+    act = feats["action"]
+    assert act.length == CHUNK_H
+    assert act.feature.length == SONIC_DIM + FINGER_DIM
+    assert str(act.feature.feature.dtype) == "float32"
+    # binary-hand 变体：66 宽
+    act_bin = locoman_features(locoman_binary_hand=True)["action"]
+    assert act_bin.feature.length == SONIC_DIM + BINARY_HAND_DIM
+
+
+def test_build_synthetic_locoman_returns_datasets_dataset():
+    ds = build_synthetic_locoman(
+        image_height=IMG_H, image_width=IMG_W, max_samples=8
+    )
+    from datasets import Dataset as HFDataset
+
+    assert isinstance(ds, HFDataset)
+    assert len(ds) == 8
+    assert ds.column_names == [
+        "image",
+        "proprio",
+        "action",
+        "language",
+        "task_id",
+        "scene_id",
+        "trajectory_id",
+        "subgoal_annotations",
+    ]
+    # MOCK 标注（INTERFACES §7.4）
+    assert "MOCK" in (ds.info.description or "")
+    # 存储层解码：image 为 PIL、action 为 (16,78)
+    row = ds[0]
+    from PIL import Image as PILImage
+
+    assert isinstance(row["image"], PILImage.Image)
+    assert np.asarray(row["action"]).shape == (CHUNK_H, SONIC_DIM + FINGER_DIM)
+    assert row["proprio"]["joints_pos"] == pytest.approx(
+        row["proprio"]["joints_pos"], rel=1e-6, abs=1e-6
+    )
+
+
+def test_build_synthetic_locoman_binary_hand_width():
+    ds = build_synthetic_locoman(
+        locoman_binary_hand=True, image_height=IMG_H, image_width=IMG_W, max_samples=2
+    )
+    assert np.asarray(ds[0]["action"]).shape == (CHUNK_H, SONIC_DIM + BINARY_HAND_DIM)
+
+
+def test_build_synthetic_locoman_determinism():
+    a = build_synthetic_locoman(image_height=8, image_width=8, max_samples=4)
+    b = build_synthetic_locoman(image_height=8, image_width=8, max_samples=4)
+    for i in range(4):
+        ra, rb = a[i], b[i]
+        assert ra["task_id"] == rb["task_id"]
+        assert np.array_equal(np.asarray(ra["image"]), np.asarray(rb["image"]))
+        assert np.allclose(
+            np.asarray(ra["action"]), np.asarray(rb["action"]), atol=0, rtol=0
+        )
+
+
+def test_wrapper_hf_dataset_property_and_numpy_contract():
+    ds = _ds(max_samples=4)
+    hf = ds.hf_dataset
+    from datasets import Dataset as HFDataset
+
+    assert isinstance(hf, HFDataset)
+    assert len(hf) == 4
+    assert "MOCK" in (hf.info.description or "")
+    # wrapper mock_label 属性同步标注（§7.4）
+    assert ds.mock_label is not None and "MOCK" in ds.mock_label
+    # numpy 契约与 HF 存储层一致（同一 row 的两种视图）
+    s0, r0 = ds[0], hf[0]
+    assert np.array_equal(s0["image"], np.asarray(r0["image"]).transpose(2, 0, 1))
+    assert np.allclose(s0["action"], np.asarray(r0["action"], dtype=np.float32))
+    for k in s0["proprio"]:
+        assert np.allclose(
+            s0["proprio"][k],
+            np.asarray(r0["proprio"][k], dtype=np.float32),
+            atol=0,
+            rtol=0,
+        )
+
+
+def test_wrapper_save_and_load_from_disk(tmp_path):
+    ds = _ds(max_samples=5)
+    expected = [ds[i] for i in range(5)]
+    path = str(tmp_path / "locoman_hf")
+    ds.save_to_disk(path)
+    loaded = LocoManDataset.load_from_disk(path, max_samples=5)
+    assert len(loaded) == 5
+    assert loaded.mock_label is not None and "MOCK" in loaded.mock_label
+    for i in range(5):
+        s = loaded[i]
+        assert np.array_equal(s["image"], expected[i]["image"])
+        assert np.array_equal(s["action"], expected[i]["action"])
+        assert s["language"] == expected[i]["language"]
+        assert s["task_id"] == expected[i]["task_id"]
+        assert s["subgoal_annotations"] == expected[i]["subgoal_annotations"]
+    # 缺栏位的存储 → informative error（列出观察栏位）
+    from datasets import Dataset as HFDataset
+
+    plain = HFDataset.from_list([{"x": [1, 2, 3]}])
+    plain.save_to_disk(str(tmp_path / "plain"))
+    with pytest.raises(ValueError, match="missing canonical"):
+        LocoManDataset.load_from_disk(str(tmp_path / "plain"))
+
+
+def test_real_mode_hf_dataset_raises(tmp_path):
+    # real mode wrapper 无 HF dataset → RuntimeError（解码栈 server-side）
+    root = tmp_path / "lerobot_like"
+    (root / "meta").mkdir(parents=True)
+    (root / "data" / "chunk-000").mkdir(parents=True)
+    (root / "meta" / "info.json").write_text("{}", encoding="utf-8")
+    (root / "data" / "chunk-000" / "episode_000000.parquet").write_bytes(b"")
+    real_ds = LocoManDataset(root=str(root), synthetic=False, max_samples=10)
+    with pytest.raises(RuntimeError):
+        _ = real_ds.hf_dataset
+    with pytest.raises(RuntimeError):
+        real_ds.save_to_disk(str(tmp_path / "out"))
+
+
+def test_map_lerobot_v21_columns_ok_and_failure_lists_observed():
+    # 成功对账（LeRobot v2.1 候选名）
+    mapping = map_lerobot_v21_columns(
+        ["observation.state", "action", "timestamp", "episode_index", "task_index"]
+    )
+    assert mapping == {
+        "action": "action",
+        "observation_state": "observation.state",
+        "timestamp": "timestamp",
+        "episode_index": "episode_index",
+        "task": "task_index",
+    }
+    # 失败：raise 并列出观察到的栏位（绝不猜；Risk R3）
+    observed = ["weird_col_a", "weird_col_b"]
+    with pytest.raises(LocoManMappingError) as exc_info:
+        map_lerobot_v21_columns(observed)
+    msg = str(exc_info.value)
+    assert "weird_col_a" in msg and "weird_col_b" in msg
+    assert "Risk R3" in msg
+
+
+def test_load_locoman_local_parquet_mapping(tmp_path):
+    # 本地 parquet（含 LeRobot v2.1 候选栏位名）→ 载入成功、栏位对账通过。
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    tbl = pa.table(
+        {
+            "timestamp": [0.0, 0.02],
+            "observation.state": pa.array([[0.0, 1.0], [2.0, 3.0]]),
+            "action": pa.array([[0.0], [1.0]]),
+            "episode_index": [0, 0],
+            "task_index": [0, 0],
+        }
+    )
+    pq.write_table(tbl, str(tmp_path / "episode_000000.parquet"))
+    ds = load_locoman(root=str(tmp_path))
+    assert set(ds.column_names) == set(tbl.column_names)
+    assert ds.num_rows == 2
+    # root 无 parquet → FileNotFoundError
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    with pytest.raises(FileNotFoundError):
+        load_locoman(root=str(empty))
+    # root 不存在 → FileNotFoundError
+    with pytest.raises(FileNotFoundError):
+        load_locoman(root=str(tmp_path / "nope"))
+
+
+def test_load_locoman_mapping_failure_lists_observed(tmp_path):
+    # 栏位名对不上 → LocoManMappingError 且訊息列出观察栏位（不猜；Risk R3）。
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    tbl = pa.table({"mystery_a": [1], "mystery_b": [2]})
+    pq.write_table(tbl, str(tmp_path / "ep.parquet"))
+    with pytest.raises(LocoManMappingError) as exc_info:
+        load_locoman(root=str(tmp_path))
+    msg = str(exc_info.value)
+    assert "mystery_a" in msg and "mystery_b" in msg

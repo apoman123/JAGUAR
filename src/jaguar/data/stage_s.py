@@ -150,27 +150,33 @@ def build_reference_bank_from_dataset(
 
 
 def save_stage_s_outputs(result: dict, out_dir: str | Path) -> dict:
-    """Persist Stage S outputs (bank npzs + QC json + summary).
+    """Persist Stage S outputs (bank HF datasets dirs + QC json + summary).
+
+    W4/P10.6（INTERFACES §7.3）：reference bank 改存 HuggingFace
+    ``datasets`` 目錄（``save_to_disk``），``.npz`` 格式退役；qc_sheet.json
+    與 stage_s_summary.json 不變。
 
     Args:
         result: Output of :func:`build_reference_bank_from_dataset`.
         out_dir: Destination directory (created).
 
     Returns:
-        Dict of written paths.
+        Dict of written paths（bank 三筆為 HF 目錄路徑）。
     """
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
+    mock = bool(result.get("encoder_mock", False))
     paths = {
-        "bank": out / "reference_bank.npz",
-        "train": out / "reference_bank_train.npz",
-        "heldout": out / "reference_bank_heldout.npz",
+        "bank": out / "reference_bank",
+        "train": out / "reference_bank_train",
+        "heldout": out / "reference_bank_heldout",
         "qc": out / "qc_sheet.json",
         "summary": out / "stage_s_summary.json",
     }
-    result["bank"].save(paths["bank"])
-    result["train"].save(paths["train"])
-    result["heldout"].save(paths["heldout"])
+    # mock encoder 产出標 MOCK（INTERFACES §7.4）；held-out 可能為空 list。
+    result["bank"].save(paths["bank"], mock=mock)
+    result["train"].save(paths["train"], mock=mock)
+    result["heldout"].save(paths["heldout"], mock=mock)
     with open(paths["qc"], "w", encoding="utf-8") as fh:
         json.dump(result["qc"], fh, ensure_ascii=False, indent=2)
     summary = {
@@ -178,6 +184,7 @@ def save_stage_s_outputs(result: dict, out_dir: str | Path) -> dict:
         "n_segments": result["n_segments"],
         "encoder_mock": result["encoder_mock"],
         "qc_protocol": "2 annotators; boundary P/R + text correctness; kappa >= 0.7",
+        "storage": "huggingface datasets (save_to_disk; npz retired, W4/P10.6)",
     }
     if result["encoder_mock"]:
         summary["label"] = MOCK_LABEL

@@ -6,7 +6,7 @@ Reference-Anchored Goal Flow (RAG) training for the LatentGoalFlow (LGF):
   sampled from the same sub-task reference set (multi-reference sampling —
   different episodes of one sub-task type are legitimate variants; flow
   matching models the distributed target instead of collapsing it).
-  Loss = :meth:`jaguar.models.lgf.LatentGoalFlow.fm_loss`.
+  Loss = :meth:`jaguar.modeling.modeling_lgf.LatentGoalFlow.fm_loss`.
 - **RAG-2** JEPA-native InfoNCE contrastive (§7.2): positives = same-sub-task
   references (natural positives, different episodes); negatives = same-episode
   other-sub-task references + cross-task references + off-manifold Gaussian
@@ -21,14 +21,14 @@ Reference-Anchored Goal Flow (RAG) training for the LatentGoalFlow (LGF):
   directly** (Wave-2 stage C not landed yet). Weight
   ``rag.predictor_consistency_weight`` (default 0.3).
 - **RAG-4** energy ranking + repair feedback (§7.2): LGF goal samples are
-  scored with :mod:`jaguar.models.energy` (positional call per §5.1, uniform
+  scored with :mod:`jaguar.modeling.modeling_energy` (positional call per §5.1, uniform
   single region → Prop 0 global-L1 degeneracy until the grounding head is
   wired) and weighted by energy rank; goals repaired by the Verify–Repair
   loop get a higher weight next round
   (``rag.repair_feedback_weight``, default 1.5) via :class:`RepairFeedbackBuffer`
   (sampling-side boost) — closing the runtime loop into training.
 - **RAG-5** latent-level adversarial realism (§7.2): conditional hinge
-  discriminator (:mod:`jaguar.models.discriminator`) on context-matched pairs
+  discriminator (:mod:`jaguar.modeling.modeling_discriminator`) on context-matched pairs
   (real = same-sub-task reference under the same cond ``c``; generated = LGF
   goal sample). Capacity guard via the ``lgf_hidden`` kwarg.
 
@@ -1155,7 +1155,7 @@ def _one_step_goal_estimate(
     """Differentiable one-step Euler goal estimate ``ĝ = g⁰ + v_ω(g⁰, 0 | c)``.
 
     RAG-2/3/5 need a **differentiable** goal sample, but
-    :meth:`jaguar.models.lgf.LatentGoalFlow.sample_goals` is ``@torch.no_grad``
+    :meth:`jaguar.modeling.modeling_lgf.LatentGoalFlow.sample_goals` is ``@torch.no_grad``
     (INTERFACES §4.4). This helper takes a single forward-Euler step from pure
     noise at ``s = 0`` through the LGF velocity field, keeping gradients
     flowing into the LGF parameters (the flow-matching target ``u = g¹ − g⁰``
@@ -1167,7 +1167,7 @@ def _one_step_goal_estimate(
     the mode so the summary never overclaims gradient flow.
 
     Args:
-        lgf: A :class:`~jaguar.models.lgf.LatentGoalFlow` instance.
+        lgf: A :class:`~jaguar.modeling.modeling_lgf.LatentGoalFlow` instance.
         z_t: ``(B, P, d)`` current state latents.
         subtask_emb: ``(B, subtask_dim)`` sub-task embeddings.
         env: ``(B, env_dim)`` J0 envelope summaries.
@@ -1191,7 +1191,7 @@ def _one_step_goal_estimate(
 class RAGTrainer:
     """Self-contained RAG training loop (proposal §7.2; plan P6.6; INTERFACES §4.13).
 
-    Wires the five RAG terms around :class:`~jaguar.models.lgf.LatentGoalFlow`:
+    Wires the five RAG terms around :class:`~jaguar.modeling.modeling_lgf.LatentGoalFlow`:
     reference FM (RAG-1), InfoNCE contrastive (RAG-2), predictor consistency
     with a frozen Stage-C predictor + inverse head (RAG-3), energy-rank
     weighting with repair feedback (RAG-4), and the context-matched hinge
@@ -1277,21 +1277,25 @@ class RAGTrainer:
 
     def _build_models(self) -> None:
         """Construct LGF / discriminator / energy / (predictor + inverse head) and optimizers."""
-        from jaguar.models.discriminator import LatentDiscriminator
-        from jaguar.models.energy import SpatialDecomposedEnergy
-        from jaguar.models.lgf import LatentGoalFlow
+        from jaguar.modeling.configuration_jaguar import (
+            JaguarDiscriminatorConfig,
+            JaguarLGFConfig,
+        )
+        from jaguar.modeling.modeling_discriminator import LatentDiscriminator
+        from jaguar.modeling.modeling_energy import SpatialDecomposedEnergy
+        from jaguar.modeling.modeling_lgf import LatentGoalFlow
 
         rc = self.rc
-        self.lgf = LatentGoalFlow(
+        self.lgf = LatentGoalFlow(JaguarLGFConfig(
             patch_dim=rc["patch_dim"], num_patches=rc["num_patches"],
             subtask_dim=rc["subtask_dim"], env_dim=rc["env_dim"],
             hidden=rc["lgf_hidden"], depth=rc["lgf_depth"], heads=rc["lgf_heads"],
-        )
-        self.disc = LatentDiscriminator(
+        ))
+        self.disc = LatentDiscriminator(JaguarDiscriminatorConfig(
             patch_dim=rc["patch_dim"], cond_dim=None,
             hidden=rc["disc_hidden"], spectral_norm=rc["disc_spectral_norm"],
             lgf_hidden=rc["lgf_hidden"],  # capacity guard (§7.2 RAG-5)
-        )
+        ))
         # Wave-1 integration note: LatentDiscriminator rebuilds its cond
         # projections on the first call that observes actual widths — probe
         # BEFORE optimizer creation so the optimizer references final params.
@@ -1313,32 +1317,34 @@ class RAGTrainer:
         self.q_omega: Any = None
         self.rag3_enabled = False
         if self.mock:
-            from jaguar.models.predictor import ActionConditionedPredictor
+            from jaguar.modeling.configuration_jaguar import JaguarPredictorConfig
+            from jaguar.modeling.modeling_predictor import ActionConditionedPredictor
 
-            self.predictor = ActionConditionedPredictor(
+            self.predictor = ActionConditionedPredictor(JaguarPredictorConfig(
                 patch_dim=rc["patch_dim"], num_patches=rc["num_patches"],
                 action_dim=rc["action_dim"], proprio_dim=rc["proprio_dim"],
                 feas_dim=rc["feas_dim"], hidden=rc["predictor_hidden"],
                 depth=rc["predictor_depth"], heads=rc["predictor_heads"],
                 M=rc["predictor_M"], context_window=rc["predictor_context_window"],
                 horizon=rc["predictor_horizon"],
-            )
+            ))
             self.rag3_enabled = True
         else:
             ckpt = self._find_stage_c_checkpoint()
             if ckpt is not None:
-                from jaguar.models.predictor import ActionConditionedPredictor
+                from jaguar.modeling.configuration_jaguar import JaguarPredictorConfig
+                from jaguar.modeling.modeling_predictor import ActionConditionedPredictor
                 from jaguar.utils import load_checkpoint
 
                 bundle = load_checkpoint(ckpt)
-                self.predictor = ActionConditionedPredictor(
+                self.predictor = ActionConditionedPredictor(JaguarPredictorConfig(
                     patch_dim=rc["patch_dim"], num_patches=rc["num_patches"],
                     action_dim=rc["action_dim"], proprio_dim=rc["proprio_dim"],
                     feas_dim=rc["feas_dim"], hidden=rc["predictor_hidden"],
                     depth=rc["predictor_depth"], heads=rc["predictor_heads"],
                     M=rc["predictor_M"], context_window=rc["predictor_context_window"],
                     horizon=rc["predictor_horizon"],
-                )
+                ))
                 state = (bundle.get("state") or {}).get("predictor")
                 if state is not None:
                     self.predictor.load_state_dict(state)

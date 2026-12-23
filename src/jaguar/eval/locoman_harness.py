@@ -32,7 +32,7 @@ from typing import Any, Optional
 import numpy as np
 
 from jaguar.data.locoman_dataset import CATEGORIES, LocoManTaskRegistry
-from jaguar.models.energy import spatial_energy_np
+from jaguar.modeling.modeling_energy import spatial_energy_np
 
 __all__ = [
     "MOCK_LABEL",

@@ -1,27 +1,42 @@
-"""Flow-matching action policy head (J1-C; proposal §4.4, §5.4(i)).
+"""FlowPolicyHead — conditional flow-matching action policy head (J1-C).
+
+Transformers-style modeling refactor (W4 / plan item P10.3; INTERFACES §6):
+the head is a :class:`~transformers.PreTrainedModel` driven by
+:class:`~jaguar.modeling.configuration_jaguar.JaguarFlowPolicyConfig`
+(config-first construction; ``save_pretrained`` / ``from_pretrained`` work
+out of the box). The §4.3 contract is unchanged — class name, method
+signatures (:meth:`~FlowPolicyHead.fm_loss`, :meth:`~FlowPolicyHead.sample`),
+return shapes, and the five cond-dict keys ``z_t / goal / subtask_emb /
+proprio / env`` (INTERFACES §2/§4.3).
 
 DiT-style conditional flow matching over SONIC action chunks, following the
 GR00T N1.7 System-1 pattern: action tokens with self-attention, AdaLN
 injection of the flow time ``s``, and cross-attention onto System-2 condition
-tokens built from the cond-dict keys ``z_t, goal, subtask_emb, proprio, env``
-(INTERFACES §2/§4.3 — all five keys are consumed; ``z_t``/``goal`` are patch
-latents and are mean-pooled over patches before projection).
+tokens built from the cond-dict keys (``z_t``/``goal`` are patch latents,
+mean-pooled over patches before projection; §4.3 permits pooling).
 
 - Training (:meth:`FlowPolicyHead.fm_loss`): Beta-weighted timestep sampling
-  (π0/GR00T style, parameter ``beta_s``), interpolation
-  ``a^s = s·a1 + (1−s)·ε`` with ``ε ~ N(0, I)``, and velocity regression
-  ``u = a1 − ε`` (§5.4(i)).
+  (π0/GR00T 式, ``s ~ Beta(concentration1=1.0, concentration0=beta_s)``),
+  interpolation ``a^s = s·a1 + (1−s)·ε`` with ``ε ~ N(0, I)``, and velocity
+  regression ``u = a1 − ε`` (§5.4(i)).
 - Inference (:meth:`FlowPolicyHead.sample`): forward-Euler integration from
-  noise. Fast path ``n=1, steps=4`` (K_e=4, §4.4 v0.14); escalation path
-  ``n=32`` candidate chunks feeding the planner's latent verify + CEM stage
+  noise under the single-context (batch 1) contract (INTERFACES §2). Fast
+  path ``n=1, steps=4`` (K_e=4, §4.4 v0.14); escalation path ``n=32``
+  candidate chunks feeding the planner's latent verify + CEM stage
   (§5.4(i)).
 
+Cond-width rebuild (INTERFACES §6.3): with ``config.cond_dim=None`` the cond
+projections are built eagerly at the canonical widths
+(384/384/256/256/64 — INTERFACES §2). If a call observes different widths,
+the projections are rebuilt and a :class:`UserWarning` is issued — trainers
+must pin ``cond_dim`` (or run a warm-up call) BEFORE creating the optimizer.
+
 Clarification (§4.4 box, "LGF ≠ J1 flow policy head"): the LGF
-(:mod:`jaguar.models.lgf`) draws *goal* latents in JEPA patch space (System 2,
-~0.5–2 Hz, one call per sub-task); this head draws *action chunks* (System 1,
-5–10 Hz, one call per replanning cycle). Both use conditional flow matching
-as a generation tool, but they model different distributions for different
-consumers.
+(:mod:`jaguar.modeling.modeling_lgf`) draws *goal* latents in JEPA patch
+space (System 2, ~0.5–2 Hz, one call per sub-task); this head draws *action
+chunks* (System 1, 5–10 Hz, one call per replanning cycle). Both use
+conditional flow matching as a generation tool, but they model different
+distributions for different consumers.
 """
 
 from __future__ import annotations
@@ -32,6 +47,9 @@ import warnings
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+from transformers import PreTrainedModel
+
+from jaguar.modeling.configuration_jaguar import JaguarFlowPolicyConfig
 
 __all__ = [
     "FlowPolicyHead",
@@ -50,8 +68,8 @@ SUBTASK_DIM = 256  # sub-task text embedding width (S_DIM)
 PROPRIO_DIM = 256  # proprioceptive encoder output width (d_u)
 ENV_DIM = 64  # J0 envelope summary width (d_e)
 
-# Cond-dict keys consumed by this module (INTERFACES §4.3: all five), with the
-# canonical ranks from the §2 cond-dict convention.
+# Cond-dict keys consumed by this module (INTERFACES §4.3: all five), with
+# the canonical ranks from the §2 cond-dict convention.
 COND_KEYS: tuple = ("z_t", "goal", "subtask_emb", "proprio", "env")
 _KEY_RANK: dict[str, int] = {
     "z_t": 3,  # (B, P, d) patch latents
@@ -63,6 +81,12 @@ _KEY_RANK: dict[str, int] = {
 
 # Fourier-feature count for the flow-time embedding (s in [0, 1]).
 _N_TIME_FREQS = 32
+
+# Marker attribute tagging the adaLN-Zero modulation Linear so that
+# ``_init_weights`` can zero-init it (INTERFACES §6.3: custom inits live in
+# ``_init_weights``; the transformers base init would otherwise overwrite
+# the DiT zero-init with normal(0, 0.02)).
+_ADA_LN_MARKER = "_jaguar_ada_ln_zero_init"
 
 
 class _DiTBlock(nn.Module):
@@ -87,8 +111,12 @@ class _DiTBlock(nn.Module):
             nn.Linear(mlp_mult * hidden, hidden),
         )
         # adaLN-Zero (DiT): zero-init modulation so every block starts as an
-        # identity map — stabilizes early flow-matching training (§5.4(i)).
+        # identity map — stabilizes early flow-matching training (§5.4(i))。
+        # 標記交給模型的 ``_init_weights``：post_init 的 transformers 基礎
+        # 初始化會以 normal(0, 0.02) 覆蓋所有 Linear，marker 確保 adaLN 調變
+        # 層維持 zero-init（INTERFACES §6.3）。
         self.ada_ln = nn.Linear(hidden, 6 * hidden)
+        setattr(self.ada_ln, _ADA_LN_MARKER, True)
         nn.init.zeros_(self.ada_ln.weight)
         nn.init.zeros_(self.ada_ln.bias)
 
@@ -133,7 +161,7 @@ class _DiTBlock(nn.Module):
         return x
 
 
-class FlowPolicyHead(nn.Module):
+class FlowPolicyHead(PreTrainedModel):
     """Conditional flow-matching action policy head (J1-C, proposal §4.4).
 
     Architecture (GR00T N1.7-style DiT): ``chunk`` action tokens
@@ -145,19 +173,10 @@ class FlowPolicyHead(nn.Module):
     permits pooling/concatenation of the cond keys).
 
     Args:
-        action_dim: SONIC token width (78 = 64 motion + 14 finger; 66 with
-            the LocoMan binary-hand switch, INTERFACES §2).
-        chunk: Action chunk horizon H (16 @ ~10 token/s = 1.6 s).
-        cond_dim: Optional expected *total* cond width (sum of per-key widths
-            after patch pooling; canonical default 384+384+256+256+64 = 1344).
-            ``None`` → derived from the cond dict at call time (INTERFACES
-            §4.3). When set, a mismatch raises :class:`ValueError`.
-        hidden: Transformer width.
-        depth: Number of DiT blocks.
-        heads: Attention heads (must divide ``hidden``).
-        beta_s: Shape parameter of the Beta-weighted flow-time sampling
-            distribution (π0/GR00T style; 0.999 ≈ near-uniform, tilting
-            slightly toward the data end ``s→1``; INTERFACES §3 default).
+        config: :class:`JaguarFlowPolicyConfig` carrying every hyperparameter
+            (``action_dim``, ``chunk``, ``cond_dim``, ``hidden``, ``depth``,
+            ``heads``, ``beta_s``). ``cond_dim=None`` → per-key widths are
+            derived from the cond dict at call time (INTERFACES §4.3/§6.3).
 
     Note:
         The cond projections are built eagerly with canonical widths
@@ -166,42 +185,29 @@ class FlowPolicyHead(nn.Module):
         references the previous cond parameters.
     """
 
-    def __init__(
-        self,
-        action_dim: int = 78,
-        chunk: int = 16,
-        cond_dim: int | None = None,
-        hidden: int = 512,
-        depth: int = 6,
-        heads: int = 8,
-        beta_s: float = 0.999,
-    ) -> None:
-        super().__init__()
-        if beta_s <= 0.0:
-            raise ValueError(f"beta_s must be > 0, got {beta_s}")
-        if hidden % heads != 0:
-            raise ValueError(f"hidden ({hidden}) must be divisible by heads ({heads})")
-        self.action_dim = action_dim
-        self.chunk = chunk
-        self.hidden = hidden
-        self.beta_s = beta_s
-        self.cond_dim = cond_dim
+    config_class = JaguarFlowPolicyConfig
 
-        self.action_in = nn.Linear(action_dim, hidden)
-        self.pos_embed = nn.Parameter(torch.randn(1, chunk, hidden) * 0.02)
+    def __init__(self, config: JaguarFlowPolicyConfig) -> None:
+        super().__init__(config)
+        self.action_in = nn.Linear(config.action_dim, config.hidden)
+        self.pos_embed = nn.Parameter(
+            torch.randn(1, config.chunk, config.hidden) * 0.02
+        )
         # Flow-time embedding: Fourier features of s in [0, 1] → hidden.
         self.register_buffer(
             "time_freqs",
             math.pi * torch.arange(1, _N_TIME_FREQS + 1, dtype=torch.float32),
         )
         self.time_mlp = nn.Sequential(
-            nn.Linear(2 * _N_TIME_FREQS, hidden),
+            nn.Linear(2 * _N_TIME_FREQS, config.hidden),
             nn.GELU(),
-            nn.Linear(hidden, hidden),
+            nn.Linear(config.hidden, config.hidden),
         )
-        self.blocks = nn.ModuleList(_DiTBlock(hidden, heads) for _ in range(depth))
-        self.norm_f = nn.LayerNorm(hidden)
-        self.out_proj = nn.Linear(hidden, action_dim)
+        self.blocks = nn.ModuleList(
+            _DiTBlock(config.hidden, config.heads) for _ in range(config.depth)
+        )
+        self.norm_f = nn.LayerNorm(config.hidden)
+        self.out_proj = nn.Linear(config.hidden, config.action_dim)
 
         # Cond projections: canonical widths assumed (INTERFACES §2); rebuilt
         # on the first call if the actual cond dict differs (see
@@ -214,6 +220,32 @@ class FlowPolicyHead(nn.Module):
             "env": ENV_DIM,
         }
         self.cond_proj = self._build_cond_proj()
+        self.post_init()
+
+    # ------------------------------------------------------------------
+    # transformers init hook (INTERFACES §6.3)
+    # ------------------------------------------------------------------
+
+    def _init_weights(self, module: nn.Module) -> None:
+        """Custom initialization hook (INTERFACES §6.3).
+
+        adaLN-Zero modulation layers are zero-initialized (DiT convention,
+        §5.4(i)); the raw action-token positional embedding follows its eager
+        ``N(0, 0.02)`` init; every other module falls through to the
+        transformers base scheme (Linear normal(0, 0.02), LayerNorm
+        ones/zeros, MultiheadAttention reset).
+
+        Args:
+            module: Module visited by ``initialize_weights``.
+        """
+        if isinstance(module, nn.Linear) and getattr(module, _ADA_LN_MARKER, False):
+            nn.init.zeros_(module.weight)
+            nn.init.zeros_(module.bias)
+            return
+        if module is self:
+            nn.init.normal_(self.pos_embed, mean=0.0, std=0.02)
+            return
+        super()._init_weights(module)
 
     # ------------------------------------------------------------------
     # cond-dict handling
@@ -222,7 +254,10 @@ class FlowPolicyHead(nn.Module):
     def _build_cond_proj(self) -> nn.ModuleDict:
         """Build one ``Linear(dim_k → hidden)`` projection per cond key."""
         return nn.ModuleDict(
-            {k: nn.Linear(d, self.hidden) for k, d in self._cond_dims.items()}
+            {
+                k: nn.Linear(d, self.config.hidden)
+                for k, d in self._cond_dims.items()
+            }
         )
 
     def _observed_cond_dims(self, cond: dict) -> dict[str, int]:
@@ -267,14 +302,16 @@ class FlowPolicyHead(nn.Module):
                 ``cond_dim`` mismatch.
         """
         dims = self._observed_cond_dims(cond)
-        if self.cond_dim is not None:
+        if self.config.cond_dim is not None:
             total = sum(dims.values())
-            if total != self.cond_dim:
+            if total != self.config.cond_dim:
                 raise ValueError(
-                    f"cond_dim={self.cond_dim} but observed total cond width "
+                    f"cond_dim={self.config.cond_dim} but observed total cond width "
                     f"{total} (per-key {dims})"
                 )
         if dims != self._cond_dims:
+            # 觀測到非正則寬度 → rebuild projections + UserWarning；trainer 须
+            # 在建立 optimizer 前 pin cond_dim 或先做 warm-up call（§6.3）。
             warnings.warn(
                 f"FlowPolicyHead: cond widths {self._cond_dims} -> {dims}; cond "
                 f"projections rebuilt — re-create any optimizer that references "
@@ -283,9 +320,10 @@ class FlowPolicyHead(nn.Module):
             )
             self._cond_dims = dims
             ref = next(self.parameters())  # inherit the model's device/dtype
-            self.cond_proj = self._build_cond_proj().to(
-                device=ref.device, dtype=ref.dtype
-            )
+            rebuilt = self._build_cond_proj()
+            with torch.no_grad():
+                rebuilt.apply(self._init_weights)  # 與主體一致的初始化方案
+            self.cond_proj = rebuilt.to(device=ref.device, dtype=ref.dtype)
 
     def _check_batch(self, cond: dict, batch: int, what: str) -> None:
         """Check that every cond tensor shares the given batch size.
@@ -340,7 +378,9 @@ class FlowPolicyHead(nn.Module):
         ang = s.to(self.time_freqs.dtype).unsqueeze(-1) * self.time_freqs
         return torch.cat([torch.sin(ang), torch.cos(ang)], dim=-1)
 
-    def _sample_t(self, batch: int, device: torch.device, dtype: torch.dtype) -> torch.Tensor:
+    def _sample_t(
+        self, batch: int, device: torch.device, dtype: torch.dtype
+    ) -> torch.Tensor:
         """Sample flow times from the Beta-weighted distribution (§4.3).
 
         π0/GR00T-style Beta weighting: ``s ~ Beta(concentration1=1.0,
@@ -357,7 +397,9 @@ class FlowPolicyHead(nn.Module):
         Returns:
             ``(batch,)`` flow times in ``[0, 1]``.
         """
-        s = torch.distributions.Beta(1.0, self.beta_s).sample(torch.Size([batch]))
+        s = torch.distributions.Beta(
+            concentration1=1.0, concentration0=self.config.beta_s
+        ).sample(torch.Size([batch]))
         return s.to(device=device, dtype=dtype)
 
     def _velocity(
@@ -399,9 +441,11 @@ class FlowPolicyHead(nn.Module):
         Raises:
             ValueError: On shape, batch, or cond-key/dim mismatches.
         """
-        if a1.dim() != 3 or a1.shape[1] != self.chunk or a1.shape[2] != self.action_dim:
+        chunk = self.config.chunk
+        action_dim = self.config.action_dim
+        if a1.dim() != 3 or a1.shape[1] != chunk or a1.shape[2] != action_dim:
             raise ValueError(
-                f"a1 must have shape (B, {self.chunk}, {self.action_dim}), "
+                f"a1 must have shape (B, {chunk}, {action_dim}), "
                 f"got {tuple(a1.shape)}"
             )
         self._ensure_cond_encoder(cond)
@@ -448,6 +492,7 @@ class FlowPolicyHead(nn.Module):
         self._ensure_cond_encoder(cond)
         b = cond["z_t"].shape[0]
         if b != 1:
+            # 單樣推理契約：planner 以 B=1 呼叫（INTERFACES §2 批次慣例）。
             raise ValueError(
                 f"sample() expects a single-context cond (batch 1, INTERFACES "
                 f"§2 batch convention); got batch {b}. Call per context or "
@@ -456,10 +501,15 @@ class FlowPolicyHead(nn.Module):
         cond_tokens = self._encode_cond(cond).expand(n, -1, -1)
 
         ref = cond["z_t"]
-        x = torch.randn(n, self.chunk, self.action_dim, device=ref.device, dtype=ref.dtype)
+        x = torch.randn(
+            n, self.config.chunk, self.config.action_dim,
+            device=ref.device, dtype=ref.dtype,
+        )
         dt = 1.0 / steps
         for k in range(steps):
-            s = torch.full((n,), k / steps, device=ref.device, dtype=ref.dtype)
+            s = torch.full(
+                (n,), k / steps, device=ref.device, dtype=ref.dtype
+            )
             v = self._velocity(x, s, cond_tokens)
             x = x + dt * v  # forward Euler: a^(s+dt) = a^s + dt·v(a^s, s)
         return x

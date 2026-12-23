@@ -1,37 +1,58 @@
-"""J1-A: action-conditioned latent dynamics predictor (proposal §4.2, §5.2).
+"""J1-A: action-conditioned latent dynamics predictor — transformers style.
 
-Shared transformer backbone over V-JEPA patch tokens (RoPE positional encoding,
-context window W=3) with M independent prediction heads and AdaLN conditioning
-of future actions / proprio / feasibility signals. Predicts patch-level latent
-futures (dense, not pooled — §4.1/§4.2) plus balance-aware proprio futures
-(CoM trajectory, base velocity — §4.2 "平衡感知預測"). The multi-step rollout
-follows §5.2 with stop-gradient between steps
+W4  refactor of ``jaguar.models.predictor`` (INTERFACES §6):
+:class:`ActionConditionedPredictor` now follows HuggingFace transformers
+conventions (§6.3):
+
+* Construction: ``ActionConditionedPredictor(config: JaguarPredictorConfig)``
+  — config 為第一位置參數，不再收散落 kwargs；超參數驗證
+  （hidden % heads、正值檢查）已迁入 config constructor
+  （``configuration_jaguar.py``，landed）。
+* Custom initialization (adaLN-zero modulation、frame embedding、RoPE
+  frequency tables) lives in :meth:`ActionConditionedPredictor._init_weights`,
+  driven by the ``super().__init__(config)`` + ``self.post_init()`` pattern.
+* ``save_pretrained`` / ``from_pretrained`` work via inheritance
+  (``config_class`` declared; no Auto registration needed, §6.3).
+
+The §4.1 contract is **unchanged**: ``forward`` / ``rollout`` /
+``ensemble_variance`` signatures and return shapes match the legacy
+implementation exactly, and the module-level losses
+(:func:`multi_step_rollout_loss`, :func:`isotropic_gaussian_loss`) are
+verbatim. The architecture is likewise unchanged: a shared transformer
+backbone over V-JEPA patch tokens (RoPE positional encoding, context window
+W) with M independent prediction heads and AdaLN conditioning of future
+actions / proprio / feasibility signals (proposal §4.2, §5.2). The
+multi-step rollout follows §5.2 with stop-gradient between steps
 (``ŷ_{t+k+1} = P(sg(ŷ_{t+k}), a_{t+k})``, rolling from k=2); the ensemble
-variance across M heads is the N3 risk signal consumed by the energy function
-(§4.3/§5.3, INTERFACES §4.1/§4.2).
+variance across M heads is the N3 risk signal consumed by the energy
+function (§4.3/§5.3).
 
 Design notes (contract-driven choices, recorded for integration):
 - ``depth`` is split between a context-encoder stack and a per-step decoder
-  stack (each ≥ 1 block); the backbone is shared across all M heads and all K
-  steps ("共享骨幹", §4.2).
+  stack (each ≥ 1 block); the backbone is shared across all M heads and all
+  K steps ("共享骨幹", §4.2).
 - ``rollout`` receives a single frame ``z0``; the W-frame context window is
-  initialized by replicating ``z0`` (during training, ``forward`` receives the
-  true window). After each step the head-mean prediction is appended to the
-  window, detached — the §5.2 stop-gradient recursion.
+  initialized by replicating ``z0`` (during training, ``forward`` receives
+  the true window). After each step the head-mean prediction is appended to
+  the window, detached — the §5.2 stop-gradient recursion.
 - ``log_sigma`` is one shared isotropic-scale head (LeWAM-style anti-collapse
   constraint, §5.2), shared across the M heads (INTERFACES §4.1 shape
   ``(B, K, P, d)``).
 - ``use_rope=False`` disables rotary embeddings; ``adaln=False`` replaces
   AdaLN modulation with additive conditioning (ablation switches, §8.7 style).
+- RoPE cos/sin tables are deterministic non-persistent buffers: declared in
+  ``__init__`` (shape/device), filled by ``_init_weights`` — they are
+  recomputed on every construction and never enter the state dict.
 """
 
 from __future__ import annotations
 
-from typing import List
-
-import torch
 from torch import nn
+import torch
 import torch.nn.functional as F
+from transformers import PreTrainedModel
+
+from jaguar.modeling.configuration_jaguar import JaguarPredictorConfig
 
 __all__ = [
     "ActionConditionedPredictor",
@@ -70,20 +91,45 @@ def _rope_apply(x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor) -> torch.
     return out
 
 
+def _rope_tables(num_patches: int, head_dim: int) -> tuple[torch.Tensor, torch.Tensor]:
+    """Build the deterministic RoPE cos/sin frequency tables (proposal §4.2).
+
+    Args:
+        num_patches: Number of patch positions ``P``.
+        head_dim: Attention head dimension.
+
+    Returns:
+        ``(cos, sin)`` tables of shape ``(num_patches, head_dim // 2)``,
+        float32. An odd head dimension yields zero-width tables (the rotary
+        application then passes tokens through unrotated).
+    """
+    half = head_dim // 2
+    if half == 0:
+        empty = torch.zeros(num_patches, 0)
+        return empty, empty.clone()
+    inv_freq = 1.0 / (
+        _ROPE_BASE
+        ** (torch.arange(0, 2 * half, 2, dtype=torch.float32) / max(head_dim, 2))
+    )
+    positions = torch.arange(num_patches, dtype=torch.float32)
+    freqs = torch.outer(positions, inv_freq)
+    return torch.cos(freqs), torch.sin(freqs)
+
+
 class _TransformerBlock(nn.Module):
     """Pre-norm transformer block: self-attn (+ optional cross-attn) + FFN.
 
     Optional adaLN conditioning (DiT-style; §4.2: AdaLN averages best in the
     JEPA-WM study) modulates the self-attn and FFN sub-layers from a
-    conditioning vector ``cond``. The modulation projection is zero-initialized
-    (adaLN-zero), so blocks start as identities and conditioning strength is
-    learned.
+    conditioning vector ``cond``. The modulation projection is
+    zero-initialized by the owning model's ``_init_weights`` (adaLN-zero,
+    transformers convention, INTERFACES §6.3), so blocks start as identities
+    and conditioning strength is learned.
 
     Args:
         hidden: Model width.
         heads: Number of attention heads.
         adaln: Whether to enable adaLN modulation.
-        use_rope: Whether attention applies RoPE (tables passed per call).
         ffn_mult: FFN expansion factor.
     """
 
@@ -106,9 +152,12 @@ class _TransformerBlock(nn.Module):
             nn.Linear(ffn_mult * hidden, hidden),
         )
         if adaln:
+            # 權重初始化（zero-init）統一交給 ActionConditionedPredictor.
+            # _init_weights 处理（transformers 慣例，INTERFACES §6.3）。
+            # transformers v5 的 smart_apply 只拜訪葉模块——在 ada_lin 上打
+            # 標記，讓 _init_weights 在造訪該 Linear 時辨識並 zero-init。
             self.ada_lin = nn.Linear(hidden, 6 * hidden)
-            nn.init.zeros_(self.ada_lin.weight)
-            nn.init.zeros_(self.ada_lin.bias)
+            self.ada_lin._jaguar_zero_init = True
 
     def forward(
         self,
@@ -199,8 +248,13 @@ def _align_steps(x: torch.Tensor, steps: int, name: str) -> torch.Tensor:
     return x.repeat(1, repeats, 1)[:, :steps]
 
 
-class ActionConditionedPredictor(nn.Module):
+class ActionConditionedPredictor(PreTrainedModel):
     """Action-conditioned latent dynamics predictor (J1-A, proposal §4.2, §5.2).
+
+    Transformers-style construction (INTERFACES §6.3): the single constructor
+    argument is a :class:`~jaguar.modeling.configuration_jaguar.JaguarPredictorConfig`;
+    hyperparameter validation happens in the config. Custom weight
+    initialization is centralized in :meth:`_init_weights`.
 
     Shared transformer backbone over patch latents with:
     - context window ``W`` frames of patch tokens (frame embeddings + RoPE),
@@ -211,69 +265,35 @@ class ActionConditionedPredictor(nn.Module):
     - shallow proprio-future regressors (CoM trajectory, base velocity).
 
     Args:
-        patch_dim: V-JEPA patch feature width ``d`` (default 384).
-        num_patches: Number of patches ``P`` (default 576 = (384/16)^2).
-        action_dim: Action width (78 = 64 SONIC + 14 finger; 66 binary-hand).
-        proprio_dim: Proprioception encoding width ``d_u``.
-        feas_dim: Feasibility report width (J0: 3).
-        hidden: Backbone width.
-        depth: Total transformer blocks, split between context encoder and
-            per-step decoder (each stack gets at least 1).
-        heads: Attention heads.
-        M: Number of prediction heads (N3 ensemble size, default 4).
-        context_window: Context frames ``W`` (default 3).
-        horizon: Default rollout step count ``K`` (config-tunable 8–16).
-        use_rope: Whether to apply RoPE positional encoding.
-        adaln: Whether to use AdaLN conditioning (else additive).
+        config: Predictor configuration. Fields consumed (defaults per
+            INTERFACES §2): ``patch_dim`` (384), ``num_patches`` (576),
+            ``action_dim`` (78), ``proprio_dim`` (256), ``feas_dim`` (3),
+            ``hidden`` (512), ``depth`` (6, split between context encoder and
+            per-step decoder stacks), ``heads`` (8), ``M`` (4),
+            ``context_window`` (3), ``horizon`` (8), ``use_rope`` (True),
+            ``adaln`` (True).
 
     Raises:
-        ValueError: If ``hidden`` is not divisible by ``heads`` or a size
-            parameter is < 1.
+        TypeError: If ``config`` is not a :class:`PreTrainedModel` config.
+        ValueError: If config hyperparameters are invalid (raised by the
+            config constructor, e.g. ``hidden`` not divisible by ``heads``).
     """
 
-    def __init__(
-        self,
-        patch_dim: int = 384,
-        num_patches: int = 576,
-        action_dim: int = 78,
-        proprio_dim: int = 256,
-        feas_dim: int = 3,
-        hidden: int = 512,
-        depth: int = 6,
-        heads: int = 8,
-        M: int = 4,
-        context_window: int = 3,
-        horizon: int = 8,
-        use_rope: bool = True,
-        adaln: bool = True,
-    ) -> None:
-        super().__init__()
-        if hidden % heads != 0:
-            raise ValueError(f"hidden ({hidden}) must be divisible by heads ({heads})")
-        if depth < 1 or M < 1 or context_window < 1 or horizon < 1:
-            raise ValueError("depth, M, context_window and horizon must be >= 1")
-        self.patch_dim = patch_dim
-        self.num_patches = num_patches
-        self.action_dim = action_dim
-        self.proprio_dim = proprio_dim
-        self.feas_dim = feas_dim
-        self.hidden = hidden
-        self.depth = depth
-        self.heads = heads
-        self.M = M
-        self.context_window = context_window
-        self.horizon = horizon
-        self.use_rope = use_rope
-        self.adaln = adaln
+    config_class = JaguarPredictorConfig
+
+    def __init__(self, config: JaguarPredictorConfig) -> None:
+        super().__init__(config)
+        cfg = config
+        hidden = cfg.hidden
+        heads = cfg.heads
         self.head_dim = hidden // heads
 
-        n_ctx = max(1, depth // 2)
-        n_dec = max(1, depth - n_ctx)
-        self.in_proj = nn.Linear(patch_dim, hidden)
-        self.frame_emb = nn.Parameter(torch.zeros(context_window, hidden))
-        nn.init.normal_(self.frame_emb, std=0.02)
+        n_ctx = max(1, cfg.depth // 2)
+        n_dec = max(1, cfg.depth - n_ctx)
+        self.in_proj = nn.Linear(cfg.patch_dim, hidden)
+        self.frame_emb = nn.Parameter(torch.zeros(cfg.context_window, hidden))
         self.cond_mlp = nn.Sequential(
-            nn.Linear(action_dim + proprio_dim + feas_dim, hidden),
+            nn.Linear(cfg.action_dim + cfg.proprio_dim + cfg.feas_dim, hidden),
             nn.GELU(),
             nn.Linear(hidden, hidden),
         )
@@ -285,14 +305,14 @@ class ActionConditionedPredictor(nn.Module):
         )
         self.dec_blocks = nn.ModuleList(
             [
-                _TransformerBlock(hidden, heads, adaln=adaln)
+                _TransformerBlock(hidden, heads, adaln=cfg.adaln)
                 for _ in range(n_dec)
             ]
         )
-        # M independent prediction heads sharing the backbone (§4.2).
-        self.pred_heads = nn.ModuleList([nn.Linear(hidden, patch_dim) for _ in range(M)])
+        # M 個獨立預測頭共享骨幹（§4.2）。
+        self.pred_heads = nn.ModuleList([nn.Linear(hidden, cfg.patch_dim) for _ in range(cfg.M)])
         # Shared isotropic scale head (LeWAM constraint, §5.2).
-        self.sigma_head = nn.Linear(hidden, patch_dim)
+        self.sigma_head = nn.Linear(hidden, cfg.patch_dim)
         proprio_hidden = max(16, hidden // 2)
         self.com_head = nn.Sequential(
             nn.Linear(hidden, proprio_hidden), nn.GELU(), nn.Linear(proprio_hidden, 3)
@@ -301,16 +321,43 @@ class ActionConditionedPredictor(nn.Module):
             nn.Linear(hidden, proprio_hidden), nn.GELU(), nn.Linear(proprio_hidden, 3)
         )
 
-        if use_rope:
+        if cfg.use_rope:
+            # RoPE 频率表为非持久 buffer（确定性、每次构造重算，不进 state dict）；
+            # 数值由 _init_weights 填入（transformers 惯例，INTERFACES §6.3）。
             half = self.head_dim // 2
-            inv_freq = 1.0 / (
-                _ROPE_BASE
-                ** (torch.arange(0, 2 * half, 2, dtype=torch.float32) / max(self.head_dim, 2))
-            )
-            positions = torch.arange(num_patches, dtype=torch.float32)
-            freqs = torch.outer(positions, inv_freq)
-            self.register_buffer("rope_cos", torch.cos(freqs), persistent=False)
-            self.register_buffer("rope_sin", torch.sin(freqs), persistent=False)
+            self.register_buffer("rope_cos", torch.zeros(cfg.num_patches, half), persistent=False)
+            self.register_buffer("rope_sin", torch.zeros(cfg.num_patches, half), persistent=False)
+
+        # transformers 惯例：post_init 驱动 _init_weights / 静态属性收集（§6.3）。
+        self.post_init()
+
+    def _init_weights(self, module: nn.Module) -> None:
+        """Custom weight initialization (transformers convention, §6.3).
+
+        标准 Linear/LayerNorm 初始化走 ``PreTrainedModel`` 基类实现；此处叠加
+        JAGUAR 自定义初始化：
+
+        - 带 ``_jaguar_zero_init`` 标记的模块（adaLN 调制投影 ``ada_lin``）：
+          zero-init（adaLN-zero，DiT 惯例——block 起始为恒等映射，条件强度
+          由学习决定，§4.2）。注意 transformers v5 的 ``smart_apply`` 只拜访
+          叶子模块（``_TransformerBlock`` 本身不会收到回调），故以标记识别。
+        - 根模块：frame embedding ``normal_(std=0.02)``，并填入 RoPE
+          cos/sin 频率表（非持久 buffer，确定性重算）。
+
+        Args:
+            module: The module (or the root model itself) being initialized.
+        """
+        super()._init_weights(module)
+        if getattr(module, "_jaguar_zero_init", False):
+            nn.init.zeros_(module.weight)
+            if module.bias is not None:
+                nn.init.zeros_(module.bias)
+        elif module is self:
+            nn.init.normal_(self.frame_emb, std=0.02)
+            if self.config.use_rope:
+                cos, sin = _rope_tables(self.config.num_patches, self.head_dim)
+                self.rope_cos.copy_(cos)
+                self.rope_sin.copy_(sin)
 
     # ------------------------------------------------------------------
     # forward
@@ -334,34 +381,36 @@ class ActionConditionedPredictor(nn.Module):
         Raises:
             ValueError: On any shape mismatch.
         """
+        cfg = self.config
         if z_ctx.dim() != 4:
             raise ValueError(f"z_ctx must be (B, W, P, d), got {tuple(z_ctx.shape)}")
         batch, window, patches, dim = z_ctx.shape
-        if window != self.context_window:
+        if window != cfg.context_window:
             raise ValueError(
-                f"z_ctx window must be {self.context_window}, got {window}"
+                f"z_ctx window must be {cfg.context_window}, got {window}"
             )
-        if patches != self.num_patches or dim != self.patch_dim:
+        if patches != cfg.num_patches or dim != cfg.patch_dim:
             raise ValueError(
-                f"z_ctx patches/dim must be ({self.num_patches}, {self.patch_dim}), "
+                f"z_ctx patches/dim must be ({cfg.num_patches}, {cfg.patch_dim}), "
                 f"got ({patches}, {dim})"
             )
-        if actions.dim() != 3 or actions.shape[2] != self.action_dim:
+        if actions.dim() != 3 or actions.shape[2] != cfg.action_dim:
             raise ValueError(
-                f"actions must be (B, K, {self.action_dim}), got {tuple(actions.shape)}"
+                f"actions must be (B, K, {cfg.action_dim}), got {tuple(actions.shape)}"
             )
         if actions.shape[1] < 1:
             raise ValueError("actions must have at least one step")
         if actions.shape[0] != batch:
             raise ValueError("actions batch must match z_ctx batch")
         k = actions.shape[1]
-        if proprio.dim() != 3 or proprio.shape[0] != batch or proprio.shape[1] != k or proprio.shape[2] != self.proprio_dim:
+        # proprio/feas 驗證固定為 (B, K, dim)（server-verification round 契約）。
+        if proprio.dim() != 3 or proprio.shape[0] != batch or proprio.shape[1] != k or proprio.shape[2] != cfg.proprio_dim:
             raise ValueError(
-                f"proprio must be (B, {k}, {self.proprio_dim}), got {tuple(proprio.shape)}"
+                f"proprio must be (B, {k}, {cfg.proprio_dim}), got {tuple(proprio.shape)}"
             )
-        if feas.dim() != 3 or feas.shape[0] != batch or feas.shape[1] != k or feas.shape[2] != self.feas_dim:
+        if feas.dim() != 3 or feas.shape[0] != batch or feas.shape[1] != k or feas.shape[2] != cfg.feas_dim:
             raise ValueError(
-                f"feas must be (B, {k}, {self.feas_dim}), got {tuple(feas.shape)}"
+                f"feas must be (B, {k}, {cfg.feas_dim}), got {tuple(feas.shape)}"
             )
 
     def forward(
@@ -388,6 +437,7 @@ class ActionConditionedPredictor(nn.Module):
         Raises:
             ValueError: On shape mismatches (see :meth:`_validate_forward`).
         """
+        cfg = self.config
         self._validate_forward(z_ctx, actions, proprio, feas)
         batch, window, patches, dim = z_ctx.shape
         k_steps = actions.shape[1]
@@ -398,23 +448,23 @@ class ActionConditionedPredictor(nn.Module):
         tokens = tokens + self.frame_emb.repeat_interleave(patches, dim=0).unsqueeze(0)
         memory = tokens
         rope_ctx = None
-        if self.use_rope:
+        if cfg.use_rope:
             pos_ctx = torch.arange(window * patches, device=tokens.device) % patches
             rope_ctx = (self.rope_cos[pos_ctx], self.rope_sin[pos_ctx])
         for block in self.ctx_blocks:
             memory = block(memory, memory=None, cond=None, rope=rope_ctx)
 
         rope_q = None
-        if self.use_rope:
+        if cfg.use_rope:
             pos_q = torch.arange(patches, device=tokens.device)
             rope_q = (self.rope_cos[pos_q], self.rope_sin[pos_q])
 
         # Queries: newest context frame's encoded patch tokens.
         query = memory[:, (window - 1) * patches :]
-        pred_steps: List[torch.Tensor] = []
-        sigma_steps: List[torch.Tensor] = []
-        com_steps: List[torch.Tensor] = []
-        vel_steps: List[torch.Tensor] = []
+        pred_steps: list[torch.Tensor] = []
+        sigma_steps: list[torch.Tensor] = []
+        com_steps: list[torch.Tensor] = []
+        vel_steps: list[torch.Tensor] = []
         for step in range(k_steps):
             cond_in = torch.cat([actions[:, step], proprio[:, step], feas[:, step]], dim=-1)
             cond = self.cond_mlp(cond_in)
@@ -423,11 +473,11 @@ class ActionConditionedPredictor(nn.Module):
                 h = block(
                     h,
                     memory=memory,
-                    cond=cond if self.adaln else None,
+                    cond=cond if cfg.adaln else None,
                     rope=rope_q,
                     memory_rope=rope_ctx,
                 )
-            if not self.adaln:
+            if not cfg.adaln:
                 h = h + cond.unsqueeze(1)  # additive conditioning fallback
             head_outs = torch.stack([head(h) for head in self.pred_heads], dim=1)
             pred_steps.append(head_outs)  # (B, M, P, d)
@@ -468,7 +518,7 @@ class ActionConditionedPredictor(nn.Module):
             z0: Current patch latents, ``(B, P, d)``.
             actions: Action sequence, ``(B, K, action_dim)``; cycled or
                 truncated to ``steps``.
-            steps: Rollout step count; defaults to ``self.horizon``.
+            steps: Rollout step count; defaults to ``config.horizon``.
             proprio: Optional per-step proprio, ``(B, T, proprio_dim)``;
                 cycled/truncated to ``steps``; zeros when None.
             feas: Optional per-step feasibility, ``(B, T, feas_dim)``;
@@ -480,42 +530,43 @@ class ActionConditionedPredictor(nn.Module):
         Raises:
             ValueError: On shape mismatches or ``steps < 1``.
         """
-        if z0.dim() != 3 or z0.shape[1] != self.num_patches or z0.shape[2] != self.patch_dim:
+        cfg = self.config
+        if z0.dim() != 3 or z0.shape[1] != cfg.num_patches or z0.shape[2] != cfg.patch_dim:
             raise ValueError(
-                f"z0 must be (B, {self.num_patches}, {self.patch_dim}), got {tuple(z0.shape)}"
+                f"z0 must be (B, {cfg.num_patches}, {cfg.patch_dim}), got {tuple(z0.shape)}"
             )
-        if actions.dim() != 3 or actions.shape[2] != self.action_dim:
+        if actions.dim() != 3 or actions.shape[2] != cfg.action_dim:
             raise ValueError(
-                f"actions must be (B, K, {self.action_dim}), got {tuple(actions.shape)}"
+                f"actions must be (B, K, {cfg.action_dim}), got {tuple(actions.shape)}"
             )
         batch = z0.shape[0]
         if actions.shape[0] != batch:
             raise ValueError("actions batch must match z0 batch")
-        n_steps = self.horizon if steps is None else int(steps)
+        n_steps = cfg.horizon if steps is None else int(steps)
         if n_steps < 1:
             raise ValueError("steps must be >= 1")
         actions = _align_steps(actions, n_steps, "actions")
         if proprio is None:
             proprio = torch.zeros(
-                batch, n_steps, self.proprio_dim, device=z0.device, dtype=z0.dtype
+                batch, n_steps, cfg.proprio_dim, device=z0.device, dtype=z0.dtype
             )
         else:
-            if proprio.dim() != 3 or proprio.shape[0] != batch or proprio.shape[2] != self.proprio_dim:
+            if proprio.dim() != 3 or proprio.shape[0] != batch or proprio.shape[2] != cfg.proprio_dim:
                 raise ValueError(
-                    f"proprio must be (B, T, {self.proprio_dim}), got {tuple(proprio.shape)}"
+                    f"proprio must be (B, T, {cfg.proprio_dim}), got {tuple(proprio.shape)}"
                 )
             proprio = _align_steps(proprio, n_steps, "proprio")
         if feas is None:
-            feas = torch.zeros(batch, n_steps, self.feas_dim, device=z0.device, dtype=z0.dtype)
+            feas = torch.zeros(batch, n_steps, cfg.feas_dim, device=z0.device, dtype=z0.dtype)
         else:
-            if feas.dim() != 3 or feas.shape[0] != batch or feas.shape[2] != self.feas_dim:
+            if feas.dim() != 3 or feas.shape[0] != batch or feas.shape[2] != cfg.feas_dim:
                 raise ValueError(
-                    f"feas must be (B, T, {self.feas_dim}), got {tuple(feas.shape)}"
+                    f"feas must be (B, T, {cfg.feas_dim}), got {tuple(feas.shape)}"
                 )
             feas = _align_steps(feas, n_steps, "feas")
 
-        window: List[torch.Tensor] = [z0] * self.context_window
-        outputs: List[torch.Tensor] = []
+        window: list[torch.Tensor] = [z0] * cfg.context_window
+        outputs: list[torch.Tensor] = []
         for step in range(n_steps):
             ctx = torch.stack(window, dim=1)  # (B, W, P, d)
             out = self.forward(
@@ -560,7 +611,7 @@ class ActionConditionedPredictor(nn.Module):
 
 
 # ----------------------------------------------------------------------
-# Losses (§5.2; INTERFACES §4.1)
+# Losses (§5.2; INTERFACES §4.1) — unchanged from the legacy module
 # ----------------------------------------------------------------------
 
 
@@ -578,7 +629,7 @@ def multi_step_rollout_loss(
 
     Args:
         pred_z: Predictions, ``(B, M, K, P, d)``.
-        targets_z: Ground-truth latents, ``(B, K, P, d)`` (detached here).
+        targets_z: Ground-truth latents, ``(B, K, P, d)`` (4-dim; detached here).
         weights: Optional per-step weights, ``(K,)``; uniform when None.
 
     Returns:
@@ -625,9 +676,10 @@ def isotropic_gaussian_loss(
     mean-reduced over the M axis).
 
     Args:
-        log_sigma: Log-scale of the isotropic Gaussian.
-        pred_z: Predicted latent means.
-        targets_z: Ground-truth latents, ``(B, K, P, d)`` (detached).
+        log_sigma: Log-scale of the isotropic Gaussian, ``(B, K, P, d)`` or
+            ``(B, M, K, P, d)``.
+        pred_z: Predicted latent means, ``(B, K, P, d)`` or ``(B, M, K, P, d)``.
+        targets_z: Ground-truth latents, ``(B, K, P, d)`` (4-dim; detached).
         sigma_floor: Lower clamp on ``log_sigma`` (default -5.0).
 
     Returns:

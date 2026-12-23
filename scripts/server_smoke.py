@@ -39,11 +39,12 @@ TORCH_MODULES = [
     "jaguar.representation.vjepa_encoder",
     "jaguar.representation.encoders",
     "jaguar.representation.dinov3_backup",
-    "jaguar.models.predictor",
-    "jaguar.models.flow_policy",
-    "jaguar.models.lgf",
-    "jaguar.models.discriminator",
-    "jaguar.models.heads",
+    "jaguar.modeling.modeling_predictor",
+    "jaguar.modeling.modeling_flow_policy",
+    "jaguar.modeling.modeling_lgf",
+    "jaguar.modeling.modeling_discriminator",
+    "jaguar.modeling.modeling_heads",
+    "jaguar.modeling.modeling_encoders",
 ]
 NUMPY_MODULES = [
     "jaguar.config",
@@ -53,7 +54,7 @@ NUMPY_MODULES = [
     "jaguar.data.locoman_dataset",
     "jaguar.data.human_video",
     "jaguar.data.stage_s",
-    "jaguar.models.energy",
+    "jaguar.modeling.modeling_energy",
     "jaguar.planner.cem",
     "jaguar.planner.adaptive_planner",
     "jaguar.planner.verify_repair",
@@ -209,7 +210,7 @@ def _np_rank_auc():
 @check("numpy", "energy Prop 0 (numpy mirror)")
 def _np_energy_prop0():
     import numpy as np
-    from jaguar.models.energy import spatial_energy_np, vjepa2ac_l1_energy_np
+    from jaguar.modeling.modeling_energy import spatial_energy_np, vjepa2ac_l1_energy_np
     rng = np.random.default_rng(4)
     pred, goal = rng.normal(size=(16, 32)), rng.normal(size=(16, 32))
     e = spatial_energy_np(pred, goal, np.ones((1, 16)), lam=0.0, mu=0.0, nu=0.0)
@@ -281,33 +282,42 @@ def _torch_models():
     if not _torch_available():
         return "SKIP", "no torch"
     import torch
-    from jaguar.models.discriminator import LatentDiscriminator
-    from jaguar.models.energy import SpatialDecomposedEnergy
-    from jaguar.models.flow_policy import FlowPolicyHead
-    from jaguar.models.lgf import LatentGoalFlow
-    from jaguar.models.predictor import ActionConditionedPredictor
+    from jaguar.modeling.configuration_jaguar import (
+        JaguarDiscriminatorConfig,
+        JaguarFlowPolicyConfig,
+        JaguarLGFConfig,
+        JaguarPredictorConfig,
+    )
+    from jaguar.modeling.modeling_discriminator import LatentDiscriminator
+    from jaguar.modeling.modeling_energy import SpatialDecomposedEnergy
+    from jaguar.modeling.modeling_flow_policy import FlowPolicyHead
+    from jaguar.modeling.modeling_lgf import LatentGoalFlow
+    from jaguar.modeling.modeling_predictor import ActionConditionedPredictor
     B, P, d, K, H = 2, 16, 32, 4, 16
-    pred = ActionConditionedPredictor(patch_dim=d, num_patches=P, hidden=32, depth=1,
-                                      heads=2, M=2, context_window=2, horizon=K)
+    pred = ActionConditionedPredictor(JaguarPredictorConfig(
+        patch_dim=d, num_patches=P, hidden=32, depth=1,
+        heads=2, M=2, context_window=2, horizon=K))
     out = pred(torch.randn(B, 2, P, d), torch.randn(B, K, 78),
                torch.randn(B, K, 256), torch.randn(B, K, 3))  # proprio_dim=256 default
     assert out["pred_z"].shape[1] == 2
     energy = SpatialDecomposedEnergy()
     e = energy(torch.randn(B, P, d), torch.randn(B, P, d), torch.ones(B, 1, P))
     assert e.shape == (B,)
-    flow = FlowPolicyHead(action_dim=78, chunk=H, hidden=32, depth=1, heads=2)
+    flow = FlowPolicyHead(JaguarFlowPolicyConfig(
+        action_dim=78, chunk=H, hidden=32, depth=1, heads=2))
     # sample() contract: single-context cond (batch 1, INTERFACES §2).
     cond = {"z_t": torch.randn(1, P, d), "goal": torch.randn(1, P, d),
             "subtask_emb": torch.randn(1, 64), "proprio": torch.randn(1, 64),
             "env": torch.randn(1, 32)}
     a = flow.sample(cond, n=1, steps=2)
     assert a.shape == (1, H, 78), a.shape
-    lgf = LatentGoalFlow(patch_dim=d, num_patches=P, hidden=32, depth=1, heads=2,
-                         subtask_dim=64, env_dim=32)
+    lgf = LatentGoalFlow(JaguarLGFConfig(
+        patch_dim=d, num_patches=P, hidden=32, depth=1, heads=2,
+        subtask_dim=64, env_dim=32))
     g = lgf.sample_goals(torch.randn(B, P, d), torch.randn(B, 64), torch.randn(B, 32),
                          J=2, steps=2)
     assert g.shape == (B, 2, P, d), g.shape
-    disc = LatentDiscriminator(patch_dim=d, hidden=32)
+    disc = LatentDiscriminator(JaguarDiscriminatorConfig(patch_dim=d, hidden=32))
     cond_b = {"z_t": torch.randn(B, P, d), "goal": torch.randn(B, P, d),
               "subtask_emb": torch.randn(B, 64), "proprio": torch.randn(B, 64),
               "env": torch.randn(B, 32)}

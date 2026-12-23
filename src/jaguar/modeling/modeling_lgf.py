@@ -1,5 +1,13 @@
-"""Latent Goal Flow (LGF) — System-2 goal synthesis in JEPA patch space
+"""LatentGoalFlow (LGF) — System-2 goal synthesis in JEPA patch space
 (proposal §4.8, §5.7, §7.2 RAG-1).
+
+Transformers-style modeling refactor (W4 / plan item P10.3; INTERFACES §6):
+:class:`~transformers.PreTrainedModel` driven by
+:class:`~jaguar.modeling.configuration_jaguar.JaguarLGFConfig`. The §4.4
+contract is unchanged — class name, :meth:`~LatentGoalFlow.fm_loss` signature,
+return shapes, and the (B, J, P, d) goal tensor; per §6.3 ``sample_goals``
+now takes ``J=None`` / ``steps=None`` and falls back to ``config.J`` /
+``config.steps``.
 
 Conditional flow matching directly in the frozen V-JEPA patch-latent space:
 given the current state ``z_t``, the sub-task text embedding ``emb(s_i)``, and
@@ -13,10 +21,10 @@ module).
 **Region weights are NOT generated here.** The goal output of the LGF is the
 patch-level distribution only; the region weights ``ω_r`` (soft masks Ω_r
 mapping nouns to patch regions) come from the GroundingHead
-(:mod:`jaguar.models.heads`, INTERFACES §4.6) — see the §4.8 clarification
-box. RAG-2 contrastive / RAG-3 predictor-consistency / RAG-4 energy-weighted
-repair re-injection losses live in ``training/stage_d_rag.py`` (Wave 2), not
-here.
+(:mod:`jaguar.modeling.modeling_heads`, INTERFACES §4.6) — see the §4.8
+clarification box. RAG-2 contrastive / RAG-3 predictor-consistency / RAG-4
+energy-weighted repair re-injection losses live in
+``training/stage_d_rag.py`` (Wave 2), not here.
 """
 
 from __future__ import annotations
@@ -26,18 +34,24 @@ import math
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+from transformers import PreTrainedModel
+
+from jaguar.modeling.configuration_jaguar import JaguarLGFConfig
 
 __all__ = ["LatentGoalFlow"]
 
-# Canonical defaults (INTERFACES §2 / §3 ``models.lgf``).
-_PATCH_DIM = 384  # ViT-L feature width d
-_NUM_PATCHES = 576  # 384px / 16 patch → 24×24
-_SUBTASK_DIM = 256  # sub-task text embedding width
-_ENV_DIM = 64  # J0 envelope summary width
-_J_GOALS = 8  # J_GOALS (§2): Verify–Repair candidate count
-_STEPS = 8  # Euler integration steps (config models.lgf.steps)
+# Fourier-feature count for the flow-time embedding (s in [0, 1]).
+_N_TIME_FREQS = 32
 
-_N_TIME_FREQS = 32  # Fourier features for the flow-time embedding
+# Marker attribute tagging the adaLN-Zero modulation Linear so that
+# ``_init_weights`` can zero-init it (INTERFACES §6.3: custom inits live in
+# ``_init_weights``; the transformers base init would otherwise overwrite the
+# DiT zero-init with normal(0, 0.02)).
+_ADA_LN_MARKER = "_jaguar_ada_ln_zero_init"
+
+# Cond-dict keys consumed by this module's dict call form (INTERFACES §2;
+# the §4.4 positional form carries the same three tensors directly).
+LGF_COND_KEYS: tuple = ("z_t", "subtask_emb", "env")
 
 
 class _LGFTBlock(nn.Module):
@@ -61,8 +75,11 @@ class _LGFTBlock(nn.Module):
             nn.GELU(),
             nn.Linear(mlp_mult * hidden, hidden),
         )
-        # adaLN-Zero: zero-init modulation → blocks start as identity maps.
+        # adaLN-Zero: zero-init modulation → blocks start as identity maps。
+        # 標記交給模型的 ``_init_weights``（INTERFACES §6.3），確保 post_init
+        # 的基礎初始化不會覆蓋 zero-init。
         self.ada_ln = nn.Linear(hidden, 6 * hidden)
+        setattr(self.ada_ln, _ADA_LN_MARKER, True)
         nn.init.zeros_(self.ada_ln.weight)
         nn.init.zeros_(self.ada_ln.bias)
 
@@ -107,7 +124,7 @@ class _LGFTBlock(nn.Module):
         return x
 
 
-class LatentGoalFlow(nn.Module):
+class LatentGoalFlow(PreTrainedModel):
     """Conditional flow matching over JEPA patch latents (J2 LGF, §5.7).
 
     Velocity-field architecture (plan P2.4): transformer over the ``P`` patch
@@ -120,56 +137,68 @@ class LatentGoalFlow(nn.Module):
 
     Region weights are **not** produced by this module — they come from the
     GroundingHead (§4.6 / §4.8 clarification box); the LGF only models the
-    patch-level goal distribution.
+    patch-level goal distribution (region weights 不由本模块生成).
 
     Args:
-        patch_dim: JEPA feature width ``d`` (384).
-        num_patches: Patch count ``P`` (576 = 24×24 at 384px/16).
-        subtask_dim: Sub-task text embedding width (256).
-        env_dim: J0 envelope summary width (64).
-        hidden: Transformer width (512; the RAG-5 discriminator capacity guard
-            requires its hidden < this value, §7.2).
-        depth: Number of blocks.
-        heads: Attention heads (must divide ``hidden``).
+        config: :class:`JaguarLGFConfig` carrying every hyperparameter
+            (``patch_dim``, ``num_patches``, ``subtask_dim``, ``env_dim``,
+            ``hidden``, ``depth``, ``heads``) plus the sampling-time defaults
+            ``J`` / ``steps`` used by :meth:`sample_goals` when called with
+            ``None`` (INTERFACES §6.3).
     """
 
-    def __init__(
-        self,
-        patch_dim: int = _PATCH_DIM,
-        num_patches: int = _NUM_PATCHES,
-        subtask_dim: int = _SUBTASK_DIM,
-        env_dim: int = _ENV_DIM,
-        hidden: int = 512,
-        depth: int = 6,
-        heads: int = 8,
-    ) -> None:
-        super().__init__()
-        if hidden % heads != 0:
-            raise ValueError(f"hidden ({hidden}) must be divisible by heads ({heads})")
-        self.patch_dim = patch_dim
-        self.num_patches = num_patches
-        self.subtask_dim = subtask_dim
-        self.env_dim = env_dim
-        self.hidden = hidden
+    config_class = JaguarLGFConfig
 
-        self.goal_in = nn.Linear(patch_dim, hidden)
-        self.pos_embed = nn.Parameter(torch.randn(1, num_patches, hidden) * 0.02)
+    def __init__(self, config: JaguarLGFConfig) -> None:
+        super().__init__(config)
+        self.goal_in = nn.Linear(config.patch_dim, config.hidden)
+        self.pos_embed = nn.Parameter(
+            torch.randn(1, config.num_patches, config.hidden) * 0.02
+        )
         self.register_buffer(
             "time_freqs",
             math.pi * torch.arange(1, _N_TIME_FREQS + 1, dtype=torch.float32),
         )
         self.time_mlp = nn.Sequential(
-            nn.Linear(2 * _N_TIME_FREQS, hidden),
+            nn.Linear(2 * _N_TIME_FREQS, config.hidden),
             nn.GELU(),
-            nn.Linear(hidden, hidden),
+            nn.Linear(config.hidden, config.hidden),
         )
         # Condition encoders: z_t patch tokens + subtask/env summary tokens.
-        self.z_proj = nn.Linear(patch_dim, hidden)
-        self.subtask_proj = nn.Linear(subtask_dim, hidden)
-        self.env_proj = nn.Linear(env_dim, hidden)
-        self.blocks = nn.ModuleList(_LGFTBlock(hidden, heads) for _ in range(depth))
-        self.norm_f = nn.LayerNorm(hidden)
-        self.out_proj = nn.Linear(hidden, patch_dim)
+        self.z_proj = nn.Linear(config.patch_dim, config.hidden)
+        self.subtask_proj = nn.Linear(config.subtask_dim, config.hidden)
+        self.env_proj = nn.Linear(config.env_dim, config.hidden)
+        self.blocks = nn.ModuleList(
+            _LGFTBlock(config.hidden, config.heads)
+            for _ in range(config.depth)
+        )
+        self.norm_f = nn.LayerNorm(config.hidden)
+        self.out_proj = nn.Linear(config.hidden, config.patch_dim)
+        self.post_init()
+
+    # ------------------------------------------------------------------
+    # transformers init hook (INTERFACES §6.3)
+    # ------------------------------------------------------------------
+
+    def _init_weights(self, module: nn.Module) -> None:
+        """Custom initialization hook (INTERFACES §6.3).
+
+        adaLN-Zero modulation layers are zero-initialized (DiT convention);
+        the raw goal-state positional embedding follows its eager
+        ``N(0, 0.02)`` init; every other module falls through to the
+        transformers base scheme.
+
+        Args:
+            module: Module visited by ``initialize_weights``.
+        """
+        if isinstance(module, nn.Linear) and getattr(module, _ADA_LN_MARKER, False):
+            nn.init.zeros_(module.weight)
+            nn.init.zeros_(module.bias)
+            return
+        if module is self:
+            nn.init.normal_(self.pos_embed, mean=0.0, std=0.02)
+            return
+        super()._init_weights(module)
 
     # ------------------------------------------------------------------
     # validation / conditioning
@@ -195,6 +224,51 @@ class LatentGoalFlow(nn.Module):
                 raise ValueError(f"{name} batch {t.shape[0]} != {names[0]} batch {b}")
         return b
 
+    def _resolve_cond(
+        self,
+        z_t: torch.Tensor | dict,
+        subtask_emb: torch.Tensor | None,
+        env: torch.Tensor | None,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Normalize the two accepted call forms into ``(z_t, emb, env)``.
+
+        Form A (§4.4 positional, kept for landed callers such as
+        ``planner/verify_repair`` and ``training/stage_d_rag``):
+        ``sample_goals(z_t, subtask_emb, env, ...)``.
+
+        Form B (W4 task text, cond-dict form per INTERFACES §2):
+        ``sample_goals(cond, ...)`` with ``cond`` carrying the ``z_t`` /
+        ``subtask_emb`` / ``env`` keys.
+
+        Args:
+            z_t: ``(B, P, d)`` current state latents, or a cond dict.
+            subtask_emb: ``(B, subtask_dim)`` sub-task text embedding.
+            env: ``(B, env_dim)`` J0 envelope summary.
+
+        Returns:
+            The resolved ``(z_t, subtask_emb, env)`` tensors.
+
+        Raises:
+            ValueError: On a dict missing required keys, or on the positional
+                form with missing ``subtask_emb``/``env``.
+        """
+        if isinstance(z_t, dict):
+            missing = [k for k in LGF_COND_KEYS if k not in z_t]
+            if missing:
+                raise ValueError(
+                    f"cond dict is missing required key(s) {missing}; "
+                    f"LatentGoalFlow.sample_goals requires {list(LGF_COND_KEYS)} "
+                    f"(INTERFACES §2)"
+                )
+            return z_t["z_t"], z_t["subtask_emb"], z_t["env"]
+        if subtask_emb is None or env is None:
+            raise ValueError(
+                "sample_goals positional form requires (z_t, subtask_emb, env); "
+                "got z_t plus missing condition tensors — or pass a cond dict "
+                "(INTERFACES §2) as the first argument"
+            )
+        return z_t, subtask_emb, env
+
     def _validate_shapes(
         self,
         g1: torch.Tensor | None,
@@ -219,19 +293,19 @@ class LatentGoalFlow(nn.Module):
         for t, name in ((z_t, "z_t"), (g1, "g1")):
             if t is None:
                 continue
-            if t.dim() != 3 or t.shape[1] != self.num_patches or t.shape[2] != self.patch_dim:
+            if t.dim() != 3 or t.shape[1] != self.config.num_patches or t.shape[2] != self.config.patch_dim:
                 raise ValueError(
-                    f"{name} must have shape (B, {self.num_patches}, {self.patch_dim}), "
-                    f"got {tuple(t.shape)}"
+                    f"{name} must have shape (B, {self.config.num_patches}, "
+                    f"{self.config.patch_dim}), got {tuple(t.shape)}"
                 )
-        if subtask_emb.dim() != 2 or subtask_emb.shape[1] != self.subtask_dim:
+        if subtask_emb.dim() != 2 or subtask_emb.shape[1] != self.config.subtask_dim:
             raise ValueError(
-                f"subtask_emb must have shape (B, {self.subtask_dim}), "
+                f"subtask_emb must have shape (B, {self.config.subtask_dim}), "
                 f"got {tuple(subtask_emb.shape)}"
             )
-        if env.dim() != 2 or env.shape[1] != self.env_dim:
+        if env.dim() != 2 or env.shape[1] != self.config.env_dim:
             raise ValueError(
-                f"env must have shape (B, {self.env_dim}), got {tuple(env.shape)}"
+                f"env must have shape (B, {self.config.env_dim}), got {tuple(env.shape)}"
             )
         tensors = [z_t, subtask_emb, env] + ([g1] if g1 is not None else [])
         names = ["z_t", "subtask_emb", "env"] + (["g1"] if g1 is not None else [])
@@ -305,7 +379,8 @@ class LatentGoalFlow(nn.Module):
 
         The target ``g1`` is the Stage S reference latent ``z*_i``; if the
         sub-task has multiple references, the caller samples among them (this
-        module never samples references itself).
+        module never samples references itself). Region weights are not part
+        of this loss — they come from the GroundingHead (§4.6).
 
         Args:
             g1: ``(B, P, d)`` target reference latents.
@@ -333,11 +408,11 @@ class LatentGoalFlow(nn.Module):
     @torch.no_grad()
     def sample_goals(
         self,
-        z_t: torch.Tensor,
-        subtask_emb: torch.Tensor,
-        env: torch.Tensor,
-        J: int = _J_GOALS,
-        steps: int = _STEPS,
+        z_t: torch.Tensor | dict,
+        subtask_emb: torch.Tensor | None = None,
+        env: torch.Tensor | None = None,
+        J: int | None = None,
+        steps: int | None = None,
     ) -> torch.Tensor:
         """Sample ``J`` candidate goal latents per context (§4.8, §5.7).
 
@@ -346,19 +421,41 @@ class LatentGoalFlow(nn.Module):
         they form a genuine distribution over goals (the Verify–Repair loop
         consumes them as candidates, §5.7 "目標為分佈").
 
+        Two call forms are accepted (see :meth:`_resolve_cond`):
+
+        - Positional (§4.4, kept for landed callers):
+          ``sample_goals(z_t, subtask_emb, env, J=..., steps=...)``.
+        - Cond dict (W4 task form, INTERFACES §2 keys):
+          ``sample_goals(cond, J=..., steps=...)``.
+
+        ``J`` / ``steps`` default to ``None`` and fall back to
+        ``config.J`` / ``config.steps`` (INTERFACES §6.3).
+
         Args:
-            z_t: ``(B, P, d)`` current state latents.
-            subtask_emb: ``(B, subtask_dim)`` sub-task text embedding.
-            env: ``(B, env_dim)`` J0 envelope summary.
-            J: Number of candidate goals per context (default ``J_GOALS=8``).
-            steps: Number of forward-Euler integration steps (default 8).
+            z_t: ``(B, P, d)`` current state latents, or a cond dict with
+                keys ``z_t`` / ``subtask_emb`` / ``env``.
+            subtask_emb: ``(B, subtask_dim)`` sub-task text embedding
+                (positional form only).
+            env: ``(B, env_dim)`` J0 envelope summary (positional form only).
+            J: Number of candidate goals per context; ``None`` →
+                ``config.J`` (default ``J_GOALS=8``, §2).
+            steps: Number of forward-Euler integration steps; ``None`` →
+                ``config.steps`` (default 8).
 
         Returns:
-            ``(B, J, P, d)`` sampled goal latents.
+            ``(B, J, P, d)`` sampled goal latents (batched ``z_t`` →
+            ``(B, J, P, d)``).
 
         Raises:
-            ValueError: On invalid ``J``/``steps`` or shape mismatches.
+            ValueError: On invalid ``J``/``steps``, unresolved condition
+                tensors, or shape mismatches.
         """
+        z_t, subtask_emb, env = self._resolve_cond(z_t, subtask_emb, env)
+        # §6.3：J/steps 為 None → fallback 到 config.J / config.steps。
+        if J is None:
+            J = self.config.J
+        if steps is None:
+            steps = self.config.steps
         if J < 1:
             raise ValueError(f"J must be >= 1, got {J}")
         if steps < 1:
@@ -369,10 +466,15 @@ class LatentGoalFlow(nn.Module):
         cond_tokens = self._encode_cond(z_t, subtask_emb, env)  # (B, P+2, hidden)
         cond_tokens = cond_tokens.repeat_interleave(J, dim=0)  # (B*J, P+2, hidden)
 
-        g = torch.randn(b * J, self.num_patches, self.patch_dim, device=z_t.device, dtype=z_t.dtype)
+        g = torch.randn(
+            b * J, self.config.num_patches, self.config.patch_dim,
+            device=z_t.device, dtype=z_t.dtype,
+        )
         dt = 1.0 / steps
         for k in range(steps):
-            s = torch.full((b * J,), k / steps, device=z_t.device, dtype=z_t.dtype)
+            s = torch.full(
+                (b * J,), k / steps, device=z_t.device, dtype=z_t.dtype
+            )
             v = self._velocity(g, s, cond_tokens)
             g = g + dt * v  # forward Euler
-        return g.view(b, J, self.num_patches, self.patch_dim)
+        return g.view(b, J, self.config.num_patches, self.config.patch_dim)

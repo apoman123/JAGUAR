@@ -472,7 +472,9 @@ def test_stage_c_trainer_build_without_train(tmp_path):
     # container 收纳全部子模块（BaseTrainer 优化单一 model）
     assert len(list(trainer.container.parameters())) == n_params
     # cond_dim 钉死为 canonical 总宽（2*384+256+256+64=1344，resolution=32 时
-    # patch_dim 仍为 384 — MockVJEPA 的 d 不随 resolution 变）
+    # patch_dim 仍为 384 — MockVJEPA 的 d 不随 resolution 变）。
+    # W4：宽度记录在 config（FlowPolicyHead 以 config.cond_dim + 运行期观察
+    # 总宽校验钉死；INTERFACES §6.3）。
     flow = trainer.models["flow_policy"]
-    assert flow.cond_dim == 2 * 384 + SUBTASK_DIM + PROPRIO_DIM + ENV_DIM
+    assert flow.config.cond_dim == 2 * 384 + SUBTASK_DIM + PROPRIO_DIM + ENV_DIM
     assert not torch.cuda.is_available() or trainer.device.type in ("cpu", "cuda")

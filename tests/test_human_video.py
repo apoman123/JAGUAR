@@ -1,12 +1,15 @@
-"""Tests for jaguar.data.human_video (proposal §7 Stage B; plan P5.4).
+"""Tests for jaguar.data.human_video (proposal §7 Stage B; plan P5.4/P10.5).
 
-Pure numpy — no torch required (INTERFACES §0.3). Synthetic clips are MOCK —
-pipeline check only, not research results. The fake encoder / tensor-like
-objects below duck-type the torch interfaces without importing torch.
+Pure numpy + HF datasets — no torch required (INTERFACES §0.3/§7.4). Synthetic
+clips are MOCK — pipeline check only, not research results. The fake encoder /
+tensor-like objects below duck-type the torch interfaces without importing
+torch.
 
 Covers: HumanVideoDataset synthetic shapes/fields/determinism, real-mode
-error paths, and latent_action_pseudo_labels in both modes (continuous
-delta projection and nearest-neighbor VQ) with a tiny fake encoder.
+error paths, latent_action_pseudo_labels in both modes (continuous delta
+projection and nearest-neighbor VQ) with a tiny fake encoder, plus the W4
+HF-datasets layer (canonical Features, build_synthetic_human_video,
+.hf_dataset/save_to_disk/load_from_disk).
 """
 
 from __future__ import annotations
@@ -16,7 +19,12 @@ import json
 import numpy as np
 import pytest
 
-from jaguar.data.human_video import HumanVideoDataset, latent_action_pseudo_labels
+from jaguar.data.human_video import (
+    HumanVideoDataset,
+    build_synthetic_human_video,
+    human_video_features,
+    latent_action_pseudo_labels,
+)
 
 IMG_H, IMG_W = 24, 32
 
@@ -118,6 +126,116 @@ def test_real_mode_manifest_and_not_implemented(tmp_path):
     manifest.write_text(json.dumps(entries[:1]), encoding="utf-8")
     with pytest.raises(ValueError):
         HumanVideoDataset(root=str(root), synthetic=False, num_samples=5)
+
+
+# -- W4: HF datasets storage layer (INTERFACES §7.2; plan P10.5) ----------------
+
+
+def test_human_video_features_schema():
+    feats = human_video_features()
+    assert set(feats) == {"video_id", "timestamps", "frames"}
+    # frames 存储格式（本机实测决策）：Sequence(Image())——datasets 5.2.0
+    # 实测无损；nested uint8 Sequence 方案实测失败（模块 docstring 记录）。
+    assert feats["frames"].feature.__class__.__name__ == "Image"
+    assert str(feats["timestamps"].feature.dtype) == "float64"
+
+
+def test_build_synthetic_human_video_returns_datasets_dataset():
+    from datasets import Dataset as HFDataset
+
+    ds = build_synthetic_human_video(
+        num_samples=4, T=3, image_height=IMG_H, image_width=IMG_W
+    )
+    assert isinstance(ds, HFDataset)
+    assert len(ds) == 4
+    assert ds.column_names == ["video_id", "timestamps", "frames"]
+    # MOCK 标注（INTERFACES §7.4）
+    assert "MOCK" in (ds.info.description or "")
+    # 存储层解码：frames 为 PIL 序列、timestamps 为 list
+    row = ds[0]
+    from PIL import Image as PILImage
+
+    assert len(row["frames"]) == 3
+    assert isinstance(row["frames"][0], PILImage.Image)
+    assert np.asarray(row["frames"][0]).shape == (IMG_H, IMG_W, 3)
+
+
+def test_build_synthetic_human_video_determinism():
+    a = build_synthetic_human_video(num_samples=3, T=3, image_height=8, image_width=8)
+    b = build_synthetic_human_video(num_samples=3, T=3, image_height=8, image_width=8)
+    for i in range(3):
+        assert a[i]["video_id"] == b[i]["video_id"]
+        assert np.array_equal(
+            np.asarray(a[i]["frames"][0]), np.asarray(b[i]["frames"][0])
+        )
+        assert a[i]["timestamps"] == b[i]["timestamps"]
+
+
+def test_wrapper_hf_dataset_property_and_numpy_contract():
+    ds = _hvd(num_samples=4, T=3, image_height=IMG_H, image_width=IMG_W)
+    hf = ds.hf_dataset
+    from datasets import Dataset as HFDataset
+
+    assert isinstance(hf, HFDataset)
+    assert len(hf) == 4
+    assert "MOCK" in (hf.info.description or "")
+    assert ds.mock_label is not None and "MOCK" in ds.mock_label
+    # wrapper numpy 契约 == HF 存储层视图（CHW transpose 对账）
+    s, r = ds[1], hf[1]
+    expected = np.stack([np.asarray(f) for f in r["frames"]]).transpose(0, 3, 1, 2)
+    assert np.array_equal(s["frames"], expected)
+    assert np.allclose(s["timestamps"], np.asarray(r["timestamps"], dtype=np.float64))
+    assert s["video_id"] == r["video_id"]
+
+
+def test_wrapper_save_and_load_from_disk(tmp_path):
+    ds = _hvd(num_samples=3, T=4, frame_stride=2, fps=30.0,
+              image_height=IMG_H, image_width=IMG_W)
+    expected = [ds[i] for i in range(3)]
+    path = str(tmp_path / "human_video_hf")
+    ds.save_to_disk(path)
+    loaded = HumanVideoDataset.load_from_disk(path, frame_stride=2, fps=30.0)
+    assert len(loaded) == 3
+    assert loaded.T == 4
+    assert (loaded.image_height, loaded.image_width) == (IMG_H, IMG_W)
+    assert loaded.mock_label is not None and "MOCK" in loaded.mock_label
+    for i in range(3):
+        s = loaded[i]
+        assert np.array_equal(s["frames"], expected[i]["frames"])
+        assert s["video_id"] == expected[i]["video_id"]
+        assert np.allclose(s["timestamps"], expected[i]["timestamps"])
+    # 缺栏位的存储 → informative error（列出观察栏位）
+    from datasets import Dataset as HFDataset
+
+    plain = HFDataset.from_list([{"y": [1]}])
+    plain.save_to_disk(str(tmp_path / "plain"))
+    with pytest.raises(ValueError, match="missing canonical"):
+        HumanVideoDataset.load_from_disk(str(tmp_path / "plain"))
+
+
+def test_real_mode_hf_dataset_raises(tmp_path):
+    # real mode 无 HF dataset → RuntimeError（解码栈 server-side TODO）
+    root = tmp_path / "hv"
+    (root / "meta").mkdir(parents=True)
+    (root / "videos").mkdir()
+    entries = [
+        {
+            "video_id": f"v{j}",
+            "path": f"videos/v{j}.mp4",
+            "fps": 30.0,
+            "start_frame": 0,
+            "n_frames": 100,
+        }
+        for j in range(2)
+    ]
+    (root / "meta" / "manifest.json").write_text(
+        json.dumps(entries), encoding="utf-8"
+    )
+    ds = HumanVideoDataset(root=str(root), synthetic=False, num_samples=2)
+    with pytest.raises(RuntimeError):
+        _ = ds.hf_dataset
+    with pytest.raises(RuntimeError):
+        ds.save_to_disk(str(tmp_path / "out"))
 
 
 # -- latent_action_pseudo_labels (JEPA-space inverse dynamics, §7 Stage B) ------
