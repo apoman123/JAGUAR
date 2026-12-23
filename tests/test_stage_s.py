@@ -131,8 +131,8 @@ def test_save_stage_s_outputs_roundtrip(tmp_path):
     assert (tmp_path / "stage_s_out" / "qc_sheet.json").exists()
     assert (tmp_path / "stage_s_out" / "stage_s_summary.json").exists()
 
-    bank_reloaded = ReferenceBank.load(paths["reference_bank"])
+    bank_reloaded = ReferenceBank.load(paths["bank"])
     assert len(bank_reloaded) == len(result["bank"])
-    train_reloaded = ReferenceBank.load(paths["reference_bank_train"])
-    heldout_reloaded = ReferenceBank.load(paths["reference_bank_heldout"])
+    train_reloaded = ReferenceBank.load(paths["train"])
+    heldout_reloaded = ReferenceBank.load(paths["heldout"])
     assert len(train_reloaded) + len(heldout_reloaded) == len(bank_reloaded)
