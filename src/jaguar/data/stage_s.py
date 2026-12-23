@@ -90,10 +90,18 @@ def build_reference_bank_from_dataset(
         )
 
     # Group sample indices by trajectory (first-appearance order).
-    traj_indices: dict[str, list[int]] = {}
-    for i in range(len(dataset)):
-        sample = dataset[i]
-        traj_indices.setdefault(sample["trajectory_id"], []).append(i)
+    # Fast path: trajectory_index_groups() is decode-free (real-mode
+    # cum_offsets — R6 pilot)；duck-typed fallback otherwise.
+    fast = getattr(dataset, "trajectory_index_groups", None)
+    if callable(fast):
+        traj_indices: dict[str, list[int]] = {
+            str(k): list(v) for k, v in fast().items()
+        }
+    else:
+        traj_indices = {}
+        for i in range(len(dataset)):
+            sample = dataset[i]
+            traj_indices.setdefault(sample["trajectory_id"], []).append(i)
     traj_ids = list(traj_indices.keys())
     if max_trajs is not None:
         traj_ids = traj_ids[:max_trajs]
@@ -116,6 +124,17 @@ def build_reference_bank_from_dataset(
         import torch as _torch
     except ImportError:
         _torch = None
+    #  Real data + ViT-L encode is too slow on CPU → GPU when available
+    #  (only for the internally built encoder; passed-in encoders are the
+    #  caller's device responsibility — R6 pilot. hasattr guards keep
+    #  duck-typed numpy fakes working on GPU machines).
+    if (
+        _torch is not None
+        and encoder is not None
+        and hasattr(encoder, "to")
+        and _torch.cuda.is_available()
+    ):
+        encoder.to(_torch.device("cuda"))
     for tid in traj_ids:
         idxs = sorted(traj_indices[tid])
         first = dataset[idxs[0]]
@@ -130,6 +149,9 @@ def build_reference_bank_from_dataset(
             chunk = frames[start : start + encode_chunk]
             if _torch is not None:
                 batch = _torch.as_tensor(chunk, dtype=_torch.float32).div_(255.0)
+                dev = getattr(encoder, "device", None)  # duck-typed fakes lack it
+                if dev is not None:
+                    batch = batch.to(dev)
             else:
                 batch = chunk.astype(np.float32) / 255.0
             latents.append(_to_numpy(encoder.encode(batch)))

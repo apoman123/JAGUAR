@@ -3,9 +3,11 @@
 (proposal §7 Stage S). Usage:
     python scripts/run_stage_s.py [--mock] [--set reference_bank.qc_n=200]
 
-Outputs (under training.output_dir/stage_s by default): reference bank npz,
-held-out split, QC sheet json, summary. Segmentation quality guard: human QC
-(kappa >= 0.7) — automatic segmentation is the weakest link (§7 Stage S).
+Outputs (under training.output_dir/stage_s by default): reference bank HF
+datasets dirs (save_to_disk; npz retired — W4/P10.6), held-out split, QC
+sheet json, summary. ``--max-trajs`` caps trajectories for pilots.
+Segmentation quality guard: human QC (kappa >= 0.7) — automatic
+segmentation is the weakest link (§7 Stage S).
 """
 
 from __future__ import annotations
@@ -21,6 +23,10 @@ def main() -> int:
     parser = base_parser(
         __doc__, ["configs/base.yaml", "configs/stage_s.yaml"]
     )
+    parser.add_argument(
+        "--max-trajs", type=int, default=None,
+        help="cap trajectories processed (pilot guard; None = all)",
+    )
     args = parser.parse_args()
     cfg = finalize_cfg(args)
     try:
@@ -32,7 +38,7 @@ def main() -> int:
         print(f"[stage_s] module not available yet: {exc}", file=sys.stderr)
         return 2
 
-    result = build_reference_bank_from_dataset(cfg)
+    result = build_reference_bank_from_dataset(cfg, max_trajs=args.max_trajs)
     out_dir = Path(
         cfg.get("training.output_dir", "outputs"),
         "stage_s",

@@ -244,6 +244,25 @@ class VJEPAEncoder:
         self._num_patches = num_patches
         return _OfficialVJEPA(model)
 
+    # -- device management ---------------------------------------------------
+
+    def to(self, device) -> "VJEPAEncoder":
+        """Move the underlying encoder (mock or official) to ``device``.
+
+        Args:
+            device: Target device (anything ``nn.Module.to`` accepts).
+
+        Returns:
+            Self (for chaining).
+        """
+        self._model.to(device)
+        return self
+
+    @property
+    def device(self) -> torch.device:
+        """Device of the underlying encoder parameters."""
+        return next(self._model.parameters()).device
+
     # -- inference ---------------------------------------------------------
 
     @torch.no_grad()

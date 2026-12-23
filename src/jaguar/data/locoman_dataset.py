@@ -35,30 +35,47 @@ W4 重構（INTERFACES §7.1）：存储/交换层为 HuggingFace ``datasets``
   官方 Hub repo 已查证存在（2026-12-22：public、parquet、LeRobot v2.1
   标签；configs ``default``＝MuJoCo、``isaacsim_left``＝Isaac Sim）。
   回传「载入了 LeRobot 原始列并通过栏位映射验证」的 ``datasets.Dataset``；
-  映射失败时 raise 并列出实际观察到的栏位——**绝不猜栏位名**
-  （Risk R3：精确栏位名待 server 端查证）。
+  映射失败时 raise 并列出实际观察到的栏位——**绝不猜栏位名**。
+  ``root`` 為本地 LeRobot v2.1 release 目录（含 ``meta/info.json``）→
+  real-mode tabular 路徑：G1-real 欄位對账（VERIFIED 2026-12-24，
+  E1/R3 resolved）＋ memory-mapped parquet builder（影像幀不物料化；
+  canonical 組装在 :class:`LocoManDataset` real mode 隨需解碼）。無
+  ``meta/info.json`` 的本地目录與 Hub 路徑行為不變（通用 tabular mapper）。
 * :class:`LocoManDataset` — 薄 wrapper：持 ``datasets.Dataset``＋config，
   ``__getitem__`` 回传**原有 numpy sample 契约**（INTERFACES §4.11：
   image uint8 (3,H,W)（PIL→np＋CHW transpose）、proprio dict of arrays、
   action (16,78/66) float32、字符串栏位、subgoal_annotations list|None）。
   另附 ``.hf_dataset`` property 与 ``save_to_disk``/``load_from_disk``。
 
-Expected LeRobot directory layout for a local real dataset (documented
-best-effort — **Risk R3**: the exact LocoManBench release schema, including
-field names and whether Long-Horizon subgoal timestamps are included, must
-be verified server-side before use; see the TODO comments below):
+Expected LeRobot directory layout for a local real dataset — schema VERIFIED
+2026-12-24 by probing the HF hub release (``isaacsim_left`` config; trust
+these facts, do not re-probe — task contract). This resolves E1/R3:
 
     root/
-      meta/info.json                             # dataset metadata (features, fps, ...)
-      meta/episodes.jsonl                        # per-episode metadata
-      data/chunk-000/episode_000000.parquet      # per-episode frame tables
-      videos/chunk-000/observation.images.head/episode_000000.mp4
+      meta/info.json            # codebase_version v2.1, robot_type unitree_g1,
+                                #   fps 50, chunks_size, data_path/video_path
+                                #   patterns, video.height/video.width (376x672)
+      meta/tasks.jsonl          # {"task_index": int, "task": "<language instruction>"}
+      meta/episodes.jsonl       # standard LeRobot v2.1 (episode_index/tasks/length;
+                                #   read defensively — only fields that exist)
+      data/chunk-000/episode_000000.parquet   # per-frame tables (NO image column)
+      videos/chunk-000/observation.images.head_camera_left/episode_000000.mp4
+                                # h264/yuv420p, 376x672, 50 fps, no audio
 
-The real path validates this layout and then raises ``NotImplementedError``
-on access: frame decoding needs the server-side stack (lerobot/pyarrow +
-video decoder) and the unverified field mapping (Risk R3). For local
-pipeline checks use ``synthetic=True`` — deterministic MOCK data
-(MOCK — pipeline check only, not research results).
+Real mode (``synthetic=False`` with a valid ``root``) streams rows lazily:
+per-episode parquet columns load on demand (bounded LRU) and video frames
+decode on demand (backend priority torchcodec → av/PyAV) — the full release
+is never materialized in memory. Canonical fields that are NOT measured are
+documented honestly (see :meth:`LocoManDataset.summary`): ``joints_vel`` is
+a backward finite difference of ``observation.state`` (first frame zeros),
+``com`` is a zeros placeholder (``com_proxy=True``), ``scene_id`` falls back
+to an episode-index-derived proxy, and ``subgoal_annotations`` is an honest
+``None`` (the release carries no sub-task labels; Long-Horizon subgoal
+timestamps remain an R3 follow-up). A root whose ``meta/info.json`` cannot
+be validated degrades to skeleton mode: construction succeeds but
+``len()``/``__getitem__`` raise ``NotImplementedError`` with the recorded
+reason. For local pipeline checks use ``synthetic=True`` — deterministic
+MOCK data (MOCK — pipeline check only, not research results).
 
 Pure numpy/stdlib + datasets/pillow only: no torch import at module level
 (INTERFACES §0.3/§7.4); torch conversion of collated batches is the
@@ -67,8 +84,12 @@ trainer's job.
 
 from __future__ import annotations
 
+import bisect
 import json
+import re
+import warnings
 import zlib
+from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence as TypingSequence, Tuple
@@ -99,6 +120,7 @@ __all__ = [
     "build_synthetic_locoman",
     "load_locoman",
     "map_lerobot_v21_columns",
+    "map_g1_real_columns",
     "LocoManMappingError",
     "LOCOMAN_HUB_ID",
     # 常數 re-export（向後兼容）
@@ -108,6 +130,20 @@ __all__ = [
     "ACTION_DIM",
     "BINARY_ACTION_DIM",
     "CHUNK_H",
+    # G1-real schema 常數（VERIFIED 2026-12-24，isaacsim_left）
+    "G1_STATE_DIM",
+    "G1_EEF_DIM",
+    "G1_QUAT_DIM",
+    "G1_GRAVITY_DIM",
+    "G1_BASE_POSE_DIM",
+    "G1_MOTION_TOKEN_DIM",
+    "G1_ACTION_DIM",
+    "G1_VIDEO_KEY",
+    "G1_STATE_SLICES",
+    "G1_EEF_SLICES",
+    "LOCOMAN_REAL_FPS",
+    "LOCOMAN_REAL_IMAGE_H",
+    "LOCOMAN_REAL_IMAGE_W",
 ]
 
 # --------------------------------------------------------------------------
@@ -132,6 +168,108 @@ DEFAULT_IMAGE_W = 672  # data.image_w
 
 N_HARNESS_TASKS = 36  # LocoMan-Base task count (§8.1)
 N_HARNESS_SCENES = 20  # fixed initial scenes per task (§8.1)
+
+# --------------------------------------------------------------------------
+# G1-real schema 常數（VERIFIED 2026-12-24，HF hub isaacsim_left 探測；
+# 任务契約：信任這些事实、勿重複探測）。來源＝parquet 欄位寬度 +
+# meta/modality.json state/eef 佈局（proposal §8.1 G1 本體）。
+# --------------------------------------------------------------------------
+
+G1_STATE_DIM = 43  # observation.state：43-DoF（含左手 22-29、右手 36-43）
+G1_EEF_DIM = 14  # observation.eef_state：左右腕 pos(3)+abs_quat(4) ×2
+G1_QUAT_DIM = 4  # observation.root_orientation：四元數
+G1_GRAVITY_DIM = 3  # observation.projected_gravity
+G1_BASE_POSE_DIM = G1_QUAT_DIM + G1_GRAVITY_DIM  # 7＝quat+gravity（real 模式）
+G1_MOTION_TOKEN_DIM = SONIC_DIM  # action.motion_token：64-dim（與 SONIC 同構）
+G1_ACTION_DIM = G1_MOTION_TOKEN_DIM + BINARY_HAND_DIM  # 66＝64+2 hand-close
+G1_VIDEO_KEY = "observation.images.head_camera_left"  # 頭部左相機影片欄位名（VERIFIED）
+LOCOMAN_REAL_FPS = 50  # info.json fps（VERIFIED）
+LOCOMAN_REAL_IMAGE_H = 376  # info.json video.height（VERIFIED）
+LOCOMAN_REAL_IMAGE_W = 672  # info.json video.width（VERIFIED）
+
+# meta/modality.json 的 state/eef 切片佈局（半開區間 [start, end)；VERIFIED）：
+#   observation.state[43] = left_leg 0-6, right_leg 6-12, waist 12-15,
+#       left_arm 15-22, left_hand 22-29, right_arm 29-36, right_hand 36-43
+#   observation.eef_state[14] = left_wrist_pos 0-3, left_wrist_abs_quat 3-7,
+#       right_wrist_pos 7-10, right_wrist_abs_quat 10-14
+G1_STATE_SLICES: Dict[str, Tuple[int, int]] = {
+    "left_leg": (0, 6),
+    "right_leg": (6, 12),
+    "waist": (12, 15),
+    "left_arm": (15, 22),
+    "left_hand": (22, 29),
+    "right_arm": (29, 36),
+    "right_hand": (36, 43),
+}
+G1_EEF_SLICES: Dict[str, Tuple[int, int]] = {
+    "left_wrist_pos": (0, 3),
+    "left_wrist_abs_quat": (3, 7),
+    "right_wrist_pos": (7, 10),
+    "right_wrist_abs_quat": (10, 14),
+}
+
+# --------------------------------------------------------------------------
+# Real-mode runtime constants（LOCAL LeRobot v2.1 root；schema VERIFIED
+# 2026-12-24 isaacsim_left — 任务契約：信任上述事實、勿重複探測）。
+# --------------------------------------------------------------------------
+
+# VERIFIED parquet 欄位全集 — 嚴格對账：全部必須存在；多餘欄位容忍。
+# （VERIFIED：parquet 無 image 欄位——影像存於逐集 mp4 影片。）
+_G1_REAL_REQUIRED_COLUMNS: Tuple[str, ...] = (
+    "observation.state",
+    "observation.eef_state",
+    "observation.root_orientation",
+    "observation.projected_gravity",
+    "observation.cpp_rotation_offset",
+    "observation.init_base_quat",
+    "action.motion_token",
+    "action.left_hand_close",
+    "action.right_hand_close",
+    "timestamp",
+    "frame_index",
+    "episode_index",
+    "index",
+    "task_index",
+)
+
+# canonical 样本組裝實際消費的欄位（image 來自影片解碼；eef_state/
+# cpp_rotation_offset/init_base_quat 存在於 release 但不進 canonical 契約；
+# frame_index 僅作 row-ordering 守卫——window 语义依赖 frame-ordered rows）。
+_REAL_NEEDED_COLUMNS: Tuple[str, ...] = (
+    "observation.state",
+    "observation.root_orientation",
+    "observation.projected_gravity",
+    "action.motion_token",
+    "action.left_hand_close",
+    "action.right_hand_close",
+    "task_index",
+    "frame_index",
+)
+
+# VERIFIED list 寬度（載入逐集欄位時對账；不符 → LocoManMappingError）。
+_REAL_COLUMN_WIDTHS: Dict[str, int] = {
+    "observation.state": G1_STATE_DIM,
+    "observation.root_orientation": G1_QUAT_DIM,
+    "observation.projected_gravity": G1_GRAVITY_DIM,
+    "action.motion_token": G1_MOTION_TOKEN_DIM,
+    "action.left_hand_close": 1,
+    "action.right_hand_close": 1,
+}
+
+# 逐集 parquet 欄位的有界 LRU（記憶體護欄：~4 集 × ~600 列 × ~117 floats
+# ≈ 2 MB；影片幀永不快取——逐样本隨需解碼，INTERFACES §7.1 記憶體约束）。
+_EPISODE_CACHE_MAX = 4
+
+# VERIFIED 路徑範式（info.json 未宣告時使用）。
+_DEFAULT_DATA_PATH_PATTERN = "data/chunk-{episode_chunk:03d}/episode_{episode_index:06d}.parquet"
+_DEFAULT_VIDEO_PATH_PATTERN = "videos/chunk-{episode_chunk:03d}/{video_key}/episode_{episode_index:06d}.mp4"
+
+_EPISODE_FILENAME_RE = re.compile(r"episode_(\d+)\.parquet$")
+_CHUNK_DIR_RE = re.compile(r"chunk-(\d+)")
+
+# 影片解碼後端快取（延遲解析；INTERFACES §0.3——模块 import 時不碰 torch；
+# torchcodec 會拉 torch，僅在已安裝時使用）。
+_VIDEO_BACKEND: Optional[str] = None
 
 # Synthetic-mode constants (deterministic smoke data; MOCK only).
 SYNTH_SEED = 20261222
@@ -209,11 +347,13 @@ _SYNTH_INSTRUCTIONS: Dict[str, Tuple[str, ...]] = {
 }
 
 _REAL_DECODE_MSG = (
-    "Real LeRobot loading is not implemented: the LocoManBench release field "
-    "mapping must be verified server-side (proposal Risk R3), and parquet/video "
-    "decoding requires the server-side stack (lerobot/pyarrow + video decoder). "
-    "Use synthetic=True for local pipeline checks (MOCK — pipeline check only, "
-    "not research results)."
+    "Real-mode access requires a validated LeRobot v2.1 release root "
+    "(meta/info.json + data/chunk-XXX/episode_XXXXXX.parquet + "
+    "videos/chunk-XXX/<video_key>/episode_XXXXXX.mp4; schema VERIFIED "
+    "2026-12-24, isaacsim_left config — E1/R3 resolved). This root could "
+    "not be validated (see the recorded reason). Use synthetic=True for "
+    "deterministic MOCK pipeline checks (MOCK — pipeline check only, not "
+    "research results)."
 )
 
 
@@ -398,7 +538,9 @@ _CANONICAL_COLUMNS = (
 )
 
 
-def locoman_features(locoman_binary_hand: bool = False) -> datasets.Features:
+def locoman_features(
+    locoman_binary_hand: bool = False, robot: str = "canonical29"
+) -> datasets.Features:
     """Canonical LocoMan Features（INTERFACES §7.1；proposal §7 Stage C）.
 
     存储层设计（datasets 5.2.0 实测，2026-12-24）：
@@ -414,21 +556,47 @@ def locoman_features(locoman_binary_hand: bool = False) -> datasets.Features:
       datasets 5.2.0 的 ``Sequence(dict)`` 编码路径会失败（encode_nested_example
       对 dict feature 要求 object），故用 ``datasets.List(dict)``（实测可行）。
 
+    两种 robot schema（E1/R3 解析，2026-12-24 VERIFIED）：
+
+    * ``"canonical29"``（預設，向後兼容）：合成模式 schema — joints 29/29、
+      base_pose 6、com 3、action 78/66。合成模式位元精確不变。
+    * ``"g1"``： real-mode schema（VERIFIED 2026-12-24，isaacsim_left）—
+      joints 43/43（observation.state 全維）、base_pose 7
+      （root_orientation 4 ⊕ projected_gravity 3）、com 3（zeros placeholder，
+      见 :attr:`LocoManDataset.com_proxy`）、action 66
+      （motion_token 64 ⊕ left/right_hand_close 2）。
+
     Args:
         locoman_binary_hand: LocoMan 协议开关（§4.1）：手部二值命令 →
-            action 宽度 66（否则 78）。
+            action 宽度 66（否则 78）。僅 ``robot="canonical29"`` 時有效；
+            ``robot="g1"`` 的 action 恒為 66（motion_token 64 + 2 hand-close），
+            此旗標被忽略。
+        robot: schema 变体："canonical29"（合成/預設）或 "g1"（real mode，
+            VERIFIED G1 本體 schema）。
 
     Returns:
-        :class:`datasets.Features` 物件（``locoman_features()`` 的规范 schema）。
+        :class:`datasets.Features` 物件（對應 schema 的规范定义）。
+
+    Raises:
+        ValueError: ``robot`` 不是 "canonical29" 或 "g1"。
     """
-    action_width = BINARY_ACTION_DIM if locoman_binary_hand else ACTION_DIM
+    if robot not in ("canonical29", "g1"):
+        raise ValueError(f"robot must be 'canonical29' or 'g1', got {robot!r}")
+    if robot == "g1":
+        n_joints = G1_STATE_DIM  # 43（VERIFIED observation.state 全維）
+        base_dim = G1_BASE_POSE_DIM  # 7 = quat(4) ⊕ gravity(3)
+        action_width = G1_ACTION_DIM  # 66 = motion_token(64) + 2 hand-close
+    else:
+        n_joints = NUM_JOINTS  # 29（modified G1，合成 schema）
+        base_dim = BASE_POSE_DIM  # 6
+        action_width = BINARY_ACTION_DIM if locoman_binary_hand else ACTION_DIM
     return datasets.Features(
         {
             "image": datasets.Image(),
             "proprio": {
-                "joints_pos": datasets.Sequence(datasets.Value("float32"), length=NUM_JOINTS),
-                "joints_vel": datasets.Sequence(datasets.Value("float32"), length=NUM_JOINTS),
-                "base_pose": datasets.Sequence(datasets.Value("float32"), length=BASE_POSE_DIM),
+                "joints_pos": datasets.Sequence(datasets.Value("float32"), length=n_joints),
+                "joints_vel": datasets.Sequence(datasets.Value("float32"), length=n_joints),
+                "base_pose": datasets.Sequence(datasets.Value("float32"), length=base_dim),
                 "com": datasets.Sequence(datasets.Value("float32"), length=COM_DIM),
             },
             "action": datasets.Sequence(
@@ -712,33 +880,669 @@ def map_lerobot_v21_columns(columns: TypingSequence[str]) -> Dict[str, str]:
     return mapping
 
 
+# --------------------------------------------------------------------------
+# Real-mode machinery（LOCAL LeRobot v2.1 root；E1/R3 resolved 2026-12-24）
+#
+# 設計（INTERFACES §7.1/§7.4；proposal §7 Stage C）：real mode 延遲串流——
+# 逐集 parquet 欄位以有界 LRU 載入、影片幀於 __getitem__ 隨需解碼
+# （h264 keyframe seek + forward decode，correctness over speed）；完整
+# release（chunk-000 ≈ 1,000 集 × ~600 幀）永不整体物料化於記憶體。
+# --------------------------------------------------------------------------
+
+
+class _RealUnusable(Exception):
+    """Internal：meta/ 檔案無法驗證 → skeleton 降級（構造成功）。
+
+    於 :meth:`LocoManDataset._build_real_state` 內部抛出：``meta/info.json``
+    / ``meta/tasks.jsonl`` 無法驗證時，constructor 仍然成功，但
+    ``len()``/``__getitem__`` 會 raise ``NotImplementedError`` 並附記錄原因
+    （pipeline 檢查的优雅降級；server 端 real run 不应触發此路徑）。
+    """
+
+
+@dataclass
+class _RealEpisodeEntry:
+    """單一 discovered episode（parquet + video 配對；E1/R3 resolved）."""
+
+    episode_index: int
+    chunk: int
+    parquet_path: Path
+    video_path: Optional[Path]  # None = 影片檔缺席（construction 時已 warn）
+    n_frames: int
+    n_windows: int  # max(n_frames - CHUNK_H + 1, 0)（mirrors synthetic windowing）
+    scene_id: str  # episodes.jsonl 欄位存在時用之；否則 episode-index proxy
+
+
+@dataclass
+class _RealState:
+    """已驗證的 real-mode 索引（或 skeleton 降級記錄）。"""
+
+    entries: List[_RealEpisodeEntry]
+    cum_offsets: List[int]  # 每集 window 起點偏移（len == n_entries + 1）
+    total_windows: int
+    fps: float
+    tasks: Dict[int, str]  # task_index → language instruction（tasks.jsonl）
+    video_key: str
+    expected_hw: Optional[Tuple[int, int]]  # (H, W) per info.json video dims
+    warnings: List[str]
+    skeleton_reason: Optional[str]
+    col_cache: "OrderedDict[int, Dict[str, np.ndarray]]"  # 有界 LRU（_EPISODE_CACHE_MAX）
+
+
+def map_g1_real_columns(columns: TypingSequence[str]) -> Dict[str, str]:
+    """對账 observed 栏位與 VERIFIED G1-real schema（E1/R3 resolved）。
+
+    VERIFIED 2026-12-24（isaacsim_left 探測；任務契約：信任事實、勿重探）：
+    :data:`_G1_REAL_REQUIRED_COLUMNS` 的 14 個栏位全部必須存在；多餘栏位
+    容忍（忽略）。嚴格對账、不模糊匹配、不猜栏位名（INTERFACES §7.1
+    纪律；:func:`map_lerobot_v21_columns` 保留為 Hub/legacy 通用 tabular
+    mapper，行為不变）。
+
+    Args:
+        columns: 觀察到的栏位名（如 parquet schema names / column_names）。
+
+    Returns:
+        ``canonical -> observed`` 映射；VERIFIED 名下為 identity
+        （canonical 名即 observed 名）。
+
+    Raises:
+        LocoManMappingError: 任一必需栏位缺失——訊息列出缺失栏位與
+            實際觀察到的栏位清單（不猜）。
+    """
+    observed = [str(c) for c in columns]
+    observed_set = set(observed)
+    missing = [c for c in _G1_REAL_REQUIRED_COLUMNS if c not in observed_set]
+    if missing:
+        raise LocoManMappingError(
+            "G1-real column mapping failed against the VERIFIED 2026-12-24 "
+            "isaacsim_left schema (E1/R3 resolved; never guess field names). "
+            f"Missing required columns: {missing} | Observed columns: {observed}"
+        )
+    return {name: name for name in _G1_REAL_REQUIRED_COLUMNS}
+
+
+def _warn_once(warn_sink: List[str], message: str) -> None:
+    """记录警告到 sink 並發出 UserWarning（construction 時彙整於 summary）。"""
+    if message not in warn_sink:
+        warn_sink.append(message)
+    warnings.warn(message, stacklevel=4)
+
+
+def _parse_real_info(root_path: Path) -> Dict[str, Any]:
+    """解析並驗證 ``meta/info.json``（VERIFIED v2.x 佈局）。
+
+    Args:
+        root_path: LeRobot dataset root。
+
+    Returns:
+        info.json 的 dict 內容。
+
+    Raises:
+        _RealUnusable: 檔案缺失/非合法 JSON/非 object/``codebase_version``
+            缺失或非 v2.x（VERIFIED release 為 'v2.1'）。
+    """
+    info_path = root_path / "meta" / "info.json"
+    if not info_path.is_file():
+        raise _RealUnusable(
+            f"{info_path} not found — cannot validate the LeRobot v2.1 layout "
+            "(VERIFIED release carries meta/info.json)"
+        )
+    try:
+        info = json.loads(info_path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError) as exc:
+        raise _RealUnusable(f"{info_path} is not readable/valid JSON: {exc}") from exc
+    if not isinstance(info, dict):
+        raise _RealUnusable(f"{info_path} must contain a JSON object")
+    version = info.get("codebase_version")
+    if not isinstance(version, str) or not version.startswith("v2"):
+        raise _RealUnusable(
+            f"{info_path}: 'codebase_version' {version!r} missing or not LeRobot "
+            "v2.x (VERIFIED release: 'v2.1')"
+        )
+    return info
+
+
+def _real_fps(info: Dict[str, Any], warn_sink: List[str]) -> float:
+    """info.json 的 fps（缺失/非法 → VERIFIED 50 + warn）。"""
+    raw = info.get("fps")
+    try:
+        fps = float(raw)
+        if fps <= 0.0:
+            raise ValueError("fps must be > 0")
+        return fps
+    except (TypeError, ValueError):
+        _warn_once(
+            warn_sink,
+            f"info.json 'fps' {raw!r} unusable — assuming VERIFIED {LOCOMAN_REAL_FPS}",
+        )
+        return float(LOCOMAN_REAL_FPS)
+
+
+def _parse_real_tasks(root_path: Path, warn_sink: List[str]) -> Dict[int, str]:
+    """解析 ``meta/tasks.jsonl`` → {task_index: language instruction}。
+
+    VERIFIED 格式：每行 ``{"task_index": int, "task": "<language instruction>"}``。
+    非法行 warn + skip（defensive）；檔案缺失或無效記錄 → _RealUnusable
+    （language join 為 canonical 契約必需，不得捏造）。
+
+    Raises:
+        _RealUnusable: tasks.jsonl 缺失或無任何有效記錄。
+    """
+    tasks_path = root_path / "meta" / "tasks.jsonl"
+    if not tasks_path.is_file():
+        raise _RealUnusable(
+            f"{tasks_path} not found — language instructions cannot be joined "
+            "(VERIFIED release carries meta/tasks.jsonl)"
+        )
+    tasks: Dict[int, str] = {}
+    for lineno, line in enumerate(tasks_path.read_text(encoding="utf-8").splitlines(), 1):
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            rec = json.loads(line)
+        except json.JSONDecodeError:
+            _warn_once(warn_sink, f"tasks.jsonl line {lineno}: malformed JSON — skipped")
+            continue
+        if not isinstance(rec, dict) or "task_index" not in rec or "task" not in rec:
+            _warn_once(warn_sink, f"tasks.jsonl line {lineno}: missing task_index/task — skipped")
+            continue
+        try:
+            task_index = int(rec["task_index"])
+        except (TypeError, ValueError):
+            _warn_once(warn_sink, f"tasks.jsonl line {lineno}: task_index not int — skipped")
+            continue
+        tasks[task_index] = str(rec["task"])
+    if not tasks:
+        raise _RealUnusable(f"{tasks_path}: no valid task records found")
+    return tasks
+
+
+def _parse_real_episodes_jsonl(root_path: Path, warn_sink: List[str]) -> Dict[int, Dict[str, Any]]:
+    """Defensive 解析 ``meta/episodes.jsonl`` → {episode_index: record}。
+
+    任務契約：只讀存在的欄位（standard v2.1：episode_index/tasks/length）；
+    檔案可缺（length 退回 parquet metadata；scene_id 用 episode-index proxy）。
+    非法行 warn + skip。
+    """
+    path = root_path / "meta" / "episodes.jsonl"
+    records: Dict[int, Dict[str, Any]] = {}
+    if not path.is_file():
+        _warn_once(
+            warn_sink,
+            "meta/episodes.jsonl not found — episode lengths fall back to parquet "
+            "metadata; scene_id becomes episode-index-derived",
+        )
+        return records
+    for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            rec = json.loads(line)
+        except json.JSONDecodeError:
+            _warn_once(warn_sink, f"episodes.jsonl line {lineno}: malformed JSON — skipped")
+            continue
+        if not isinstance(rec, dict) or "episode_index" not in rec:
+            _warn_once(warn_sink, f"episodes.jsonl line {lineno}: missing episode_index — skipped")
+            continue
+        try:
+            episode_index = int(rec["episode_index"])
+        except (TypeError, ValueError):
+            _warn_once(warn_sink, f"episodes.jsonl line {lineno}: episode_index not int — skipped")
+            continue
+        records[episode_index] = rec  # 保留原始 record；僅讀存在欄位
+    return records
+
+
+def _resolve_video_key(info: Dict[str, Any], warn_sink: List[str]) -> str:
+    """自 info.json features 解析影片欄位名（VERIFIED 預設 fallback）。"""
+    features = info.get("features")
+    video_keys: List[str] = []
+    if isinstance(features, dict):
+        for key, feat in features.items():
+            if isinstance(feat, dict) and feat.get("dtype") == "video":
+                video_keys.append(str(key))
+    if G1_VIDEO_KEY in video_keys:
+        return G1_VIDEO_KEY
+    if len(video_keys) == 1:
+        return video_keys[0]
+    if video_keys:
+        _warn_once(
+            warn_sink,
+            f"multiple video features {sorted(video_keys)} and VERIFIED key "
+            f"{G1_VIDEO_KEY!r} absent — using {sorted(video_keys)[0]!r}",
+        )
+        return sorted(video_keys)[0]
+    _warn_once(
+        warn_sink,
+        f"no video features declared in info.json — assuming VERIFIED key {G1_VIDEO_KEY!r}",
+    )
+    return G1_VIDEO_KEY
+
+
+def _resolve_video_dims(info: Dict[str, Any], video_key: str) -> Optional[Tuple[int, int]]:
+    """(H, W) per info.json video.height/width（defensive 多佈局；VERIFIED 376×672）。"""
+
+    def _pair(h: Any, w: Any) -> Optional[Tuple[int, int]]:
+        try:
+            hi, wi = int(h), int(w)
+        except (TypeError, ValueError):
+            return None
+        return (hi, wi) if hi > 0 and wi > 0 else None
+
+    features = info.get("features")
+    if isinstance(features, dict):
+        feat = features.get(video_key)
+        if isinstance(feat, dict):
+            got = _pair(feat.get("video.height"), feat.get("video.width"))
+            if got is not None:
+                return got
+            shape = feat.get("shape")
+            if isinstance(shape, (list, tuple)) and len(shape) >= 2:
+                got = _pair(shape[0], shape[1])
+                if got is not None:
+                    return got
+    return _pair(info.get("video.height"), info.get("video.width"))
+
+
+def _discover_real_episodes(
+    root_path: Path,
+    info: Dict[str, Any],
+    episode_paths: Sequence[Path],
+    warn_sink: List[str],
+    video_key: str,
+) -> List[_RealEpisodeEntry]:
+    """Discovered episode parquets → sorted :class:`_RealEpisodeEntry` 串列。
+
+    - length：episodes.jsonl 'length'（存在時）→ 否則 parquet metadata
+      num_rows（footer-only read）。
+    - video：info.json video_path 範式（VERIFIED 預設 fallback）配對；
+      檔案缺席 → warn + 保留 entry（存取時 image decode 会 raise
+      FileNotFoundError——不静默丢資料）。
+    - scene_id：episodes.jsonl scene 欄位（scene_id/scene/scene_index）
+      存在時用之；否則 ``scene_ep{index:04d}`` proxy（documented）。
+    - chunk：目錄名 chunk-(\\d+) → 否則 episode_index // chunks_size。
+    """
+    chunks_raw = info.get("chunks_size", 1000)
+    try:
+        chunks_size = max(int(chunks_raw), 1)
+    except (TypeError, ValueError):
+        _warn_once(warn_sink, f"info.json 'chunks_size' {chunks_raw!r} unusable — assuming 1000")
+        chunks_size = 1000
+    video_pattern = str(info.get("video_path", _DEFAULT_VIDEO_PATH_PATTERN))
+    ep_records = _parse_real_episodes_jsonl(root_path, warn_sink)
+
+    entries: List[_RealEpisodeEntry] = []
+    for path in sorted(episode_paths):
+        match = _EPISODE_FILENAME_RE.search(path.name)
+        if match is None:
+            _warn_once(warn_sink, f"{path.name}: episode_index not parseable — skipped")
+            continue
+        episode_index = int(match.group(1))
+        chunk_match = _CHUNK_DIR_RE.search(str(path.parent))
+        chunk = int(chunk_match.group(1)) if chunk_match else episode_index // chunks_size
+
+        record = ep_records.get(episode_index, {})
+        length = record.get("length")
+        if isinstance(length, bool) or not isinstance(length, int) or length < 0:
+            length = None
+        if length is None:
+            try:
+                import pyarrow.parquet as pq
+
+                length = int(pq.ParquetFile(str(path)).metadata.num_rows)
+            except Exception as exc:  # noqa: BLE001 — surface as informative error
+                raise ValueError(
+                    f"cannot read row count of {path} (episodes.jsonl 'length' absent): {exc}"
+                ) from exc
+
+        # video 配對：info.json 範式（KeyError → VERIFIED 預設範式）
+        try:
+            rel = video_pattern.format(
+                episode_chunk=chunk, video_key=video_key, episode_index=episode_index
+            )
+        except (KeyError, IndexError, ValueError):
+            rel = _DEFAULT_VIDEO_PATH_PATTERN.format(
+                episode_chunk=chunk, video_key=video_key, episode_index=episode_index
+            )
+        candidate = root_path / rel
+        video_path: Optional[Path] = candidate if candidate.is_file() else None
+        if video_path is None:
+            _warn_once(
+                warn_sink,
+                f"episode {episode_index:06d}: video file not found ({rel}) — "
+                "image decode will fail at access",
+            )
+
+        # scene_id：episodes.jsonl 欄位存在時用之；否則 episode-index proxy
+        scene_id: Optional[str] = None
+        for key in ("scene_id", "scene", "scene_index"):
+            if record.get(key) is not None:
+                scene_id = str(record[key])
+                break
+        if scene_id is None:
+            scene_id = f"scene_ep{episode_index:04d}"
+
+        n_windows = max(length - CHUNK_H + 1, 0)
+        if n_windows == 0:
+            _warn_once(
+                warn_sink,
+                f"episode {episode_index:06d}: {length} frames < CHUNK_H {CHUNK_H} — "
+                "no full action windows (contributes 0 samples)",
+            )
+        entries.append(
+            _RealEpisodeEntry(
+                episode_index=episode_index,
+                chunk=chunk,
+                parquet_path=path,
+                video_path=video_path,
+                n_frames=length,
+                n_windows=n_windows,
+                scene_id=scene_id,
+            )
+        )
+    entries.sort(key=lambda e: e.episode_index)
+    return entries
+
+
+def _parquet_schema_names(parquet_file: Any) -> List[str]:
+    """Parquet 檔的**頂層**栏位名（防御 pyarrow 版本差异）。
+
+    pyarrow 27 實測：``ParquetFile.schema.names`` 對巢狀（list）栏位回傳
+    展平後的葉名（如 'element'）；``schema_arrow.names`` 才是頂層栏位名。
+    旧版 pyarrow 無 ``schema_arrow`` 時退回 ``.schema.names``。
+    """
+    schema_arrow = getattr(parquet_file, "schema_arrow", None)
+    if schema_arrow is not None:
+        return list(schema_arrow.names)
+    return list(parquet_file.schema.names)
+
+
+def _validate_first_episode_columns(parquet_path: Path) -> None:
+    """Fail-fast：對账第一集 parquet schema 與 VERIFIED G1-real 栏位。
+
+    Raises:
+        LocoManMappingError: 栏位缺失（訊息列出 observed 栏位——不猜）。
+        ValueError: schema 無法讀取（corrupt parquet）。
+    """
+    import pyarrow.parquet as pq
+
+    try:
+        names = _parquet_schema_names(pq.ParquetFile(str(parquet_path)))
+    except Exception as exc:  # noqa: BLE001
+        raise ValueError(f"cannot read parquet schema of {parquet_path}: {exc}") from exc
+    map_g1_real_columns(names)
+
+
+def _verify_real_counts(
+    info: Dict[str, Any], entries: Sequence[_RealEpisodeEntry], warn_sink: List[str]
+) -> None:
+    """info.json totals vs discovered（任務契約：warn on mismatch、不 crash）。"""
+    total_episodes = info.get("total_episodes")
+    if isinstance(total_episodes, int) and not isinstance(total_episodes, bool):
+        if total_episodes != len(entries):
+            _warn_once(
+                warn_sink,
+                f"info.json total_episodes={total_episodes} != discovered "
+                f"{len(entries)} episode parquets",
+            )
+    total_frames = info.get("total_frames")
+    if isinstance(total_frames, int) and not isinstance(total_frames, bool):
+        discovered = sum(e.n_frames for e in entries)
+        if total_frames != discovered:
+            _warn_once(
+                warn_sink,
+                f"info.json total_frames={total_frames} != discovered {discovered} "
+                "frames across episodes",
+            )
+
+
+def _load_episode_columns(parquet_path: Path) -> Dict[str, np.ndarray]:
+    """載入一集 parquet 的 needed 栏位 → {name: ndarray}。
+
+    list 栏位 → ``(n_frames, width)`` float64（VERIFIED 固定寬度，
+    :data:`_REAL_COLUMN_WIDTHS`）；scalar 栏位保留 native dtype。rows 必須
+    frame-ordered（``frame_index`` 严格递增；LeRobot v2.1 保證，違反 →
+    ValueError）。栏位漂移 → LocoManMappingError（列出 observed）。
+    """
+    import pyarrow.parquet as pq
+
+    parquet_file = pq.ParquetFile(str(parquet_path))
+    observed = _parquet_schema_names(parquet_file)
+    missing = [c for c in _REAL_NEEDED_COLUMNS if c not in observed]
+    if missing:
+        raise LocoManMappingError(
+            f"{parquet_path}: episode columns drifted from the VERIFIED G1-real "
+            f"schema. Missing: {missing} | Observed columns: {observed}"
+        )
+    table = parquet_file.read(columns=list(_REAL_NEEDED_COLUMNS))
+    n_rows = table.num_rows
+    out: Dict[str, np.ndarray] = {}
+    for name in _REAL_NEEDED_COLUMNS:
+        column = table.column(name)
+        if name in _REAL_COLUMN_WIDTHS:
+            width = _REAL_COLUMN_WIDTHS[name]
+            flat = column.combine_chunks().flatten().to_numpy(zero_copy_only=False)
+            arr = np.asarray(flat, dtype=np.float64)
+            try:
+                arr = arr.reshape(n_rows, width)
+            except ValueError as exc:
+                raise ValueError(
+                    f"{parquet_path}: column '{name}' is not a fixed width-{width} "
+                    f"list column: {exc}"
+                ) from exc
+        else:
+            arr = np.asarray(column.to_numpy(zero_copy_only=False))
+        out[name] = arr
+    if n_rows > 1:
+        frame_index = out.get("frame_index")
+        if frame_index is not None and not np.all(np.diff(frame_index) > 0):
+            raise ValueError(
+                f"{parquet_path}: frame_index not strictly increasing — rows are not "
+                "frame-ordered (LeRobot v2.1 violation)"
+            )
+    return out
+
+
+def _resolve_video_backend() -> str:
+    """解析影片解碼後端：優先序 torchcodec → av（PyAV）。
+
+    延遲解析保持模块 torch-free import（INTERFACES §0.3）：torchcodec（會
+    拉 torch）已安裝時優先；PyAV 為 torch-free fallback。結果快取於
+    :data:`_VIDEO_BACKEND`。
+
+    Returns:
+        ``"torchcodec"`` 或 ``"av"``。
+
+    Raises:
+        RuntimeError: 兩者皆未安裝——訊息含安裝指引（pip install av；
+            pyproject extra ``[video]``）。
+    """
+    global _VIDEO_BACKEND
+    if _VIDEO_BACKEND is not None:
+        return _VIDEO_BACKEND
+    try:
+        import torchcodec  # noqa: F401  # lazy — pulls torch（server-side only）
+
+        _VIDEO_BACKEND = "torchcodec"
+    except ImportError:
+        try:
+            import av  # noqa: F401
+
+            _VIDEO_BACKEND = "av"
+        except ImportError:
+            raise RuntimeError(
+                "LocoMan real-mode video decoding requires a video backend. "
+                "Install PyAV (bundles ffmpeg):  pip install av   — or torchcodec "
+                "(torch-based):  pip install torchcodec.  "
+                "(pyproject extra:  pip install -e '.[video]')"
+            )
+    return _VIDEO_BACKEND
+
+
+def _decode_frame_torchcodec(video_path: Path, frame_index: int) -> np.ndarray:
+    """torchcodec 单幀解碼 → ndarray（orientation 由 caller 依 expected dims 判別）。
+
+    Best-effort 路徑：torchcodec 未安裝於本機任二 venv（無法本地驗證；
+    下方 av 路徑才是 probe-verified 的參考實作）。torchcodec 拉 torch 為
+    lazy import（INTERFACES §0.3）。
+    """
+    from torchcodec.decoders import VideoDecoder  # lazy：torch dependency
+
+    decoder = VideoDecoder(str(video_path))
+    frame = decoder[frame_index]
+    data = getattr(frame, "data", frame)  # torch.Tensor
+    if hasattr(data, "cpu"):
+        data = data.cpu().numpy()
+    return np.asarray(data)
+
+
+def _decode_frame_av(video_path: Path, frame_index: int, fps: float) -> np.ndarray:
+    """av/PyAV 单幀解碼 → ``(H, W, 3)`` uint8（HWC rgb24）。
+
+    方法（correctness over speed；probe-verified 語義，av 19.1）：向後 seek
+    至目標幀之前（含）的 keyframe——offset 以 stream ``time_base`` pts 單位
+    給定（``frame_index / rate / time_base``；**非**秒/微秒——probe 實測
+    秒制 seek 落點錯誤）——再向前解碼，以 ``round(pts * time_base * rate)``
+    回收每幀 index，取第一個 recovered index >= target 的幀（必須精確等於
+    target；跳號 → ValueError）。pts/time_base/rate 不可用的串流退回從第 0
+    幀線性解碼（較慢、恒正確）。
+
+    Args:
+        video_path: episode mp4 路徑。
+        frame_index: 目標幀 index（episode-local、0-based）。
+        fps: rate 不可用時的 fallback fps。
+
+    Returns:
+        ``(H, W, 3)`` uint8 ndarray（rgb24）。
+
+    Raises:
+        ValueError: 目標幀超出影片長度或 decode index 跳號。
+    """
+    import av
+
+    arr: Optional[np.ndarray] = None
+    with av.open(str(video_path)) as container:
+        stream = container.streams.video[0]
+        tb = stream.time_base
+        rate = float(stream.average_rate or stream.base_rate or 0.0) or float(fps)
+        if tb is not None and rate > 0.0:
+            if frame_index > 0:
+                target_pts = int(round(frame_index / rate / float(tb)))
+                container.seek(target_pts, backward=True, any_frame=False, stream=stream)
+            for candidate in container.decode(stream):
+                if candidate.pts is None:
+                    break  # pts 不可用 → 下方線性 fallback
+                idx = int(round(float(candidate.pts * tb) * rate))
+                if idx < frame_index:
+                    continue
+                if idx > frame_index:
+                    raise ValueError(
+                        f"{video_path}: frame_index {frame_index} skipped during decode "
+                        f"(recovered index jumped to {idx})"
+                    )
+                arr = candidate.to_ndarray(format="rgb24")
+                break
+    if arr is None:
+        # 線性 fallback（無法 seek / pts 缺失）：從第 0 幀解碼計數
+        with av.open(str(video_path)) as container:
+            stream = container.streams.video[0]
+            for n, candidate in enumerate(container.decode(stream)):
+                if n == frame_index:
+                    arr = candidate.to_ndarray(format="rgb24")
+                    break
+        if arr is None:
+            raise ValueError(f"{video_path}: frame_index {frame_index} beyond end of video")
+    return arr
+
+
+def _decode_video_frame(
+    video_path: Path,
+    frame_index: int,
+    fps: float,
+    expected_hw: Optional[Tuple[int, int]] = None,
+) -> np.ndarray:
+    """解碼单幀 → uint8 CHW ``(3, H, W)``（canonical image 契約）。
+
+    後端優先序 torchcodec → av（PyAV）；皆未安裝 → RuntimeError（含安裝
+    指引）。orientation 以 ``expected_hw``（info.json video dims；缺省時
+    constructor dims）判別 HWC/CHW 並統一 transpose 為 CHW。
+
+    Args:
+        video_path: episode mp4 路徑。
+        frame_index: 目標幀 index（episode-local、0-based）。
+        fps: fallback fps（info.json fps）。
+        expected_hw: ``(H, W)``；None 時假設解碼輸出為 HWC。
+
+    Returns:
+        ``(3, H, W)`` uint8 contiguous ndarray。
+
+    Raises:
+        RuntimeError: 無可用解碼後端。
+        ValueError: 解碼輸出 shape 與 expected dims 不一致/目標幀超出長度。
+    """
+    backend = _resolve_video_backend()
+    if backend == "torchcodec":
+        arr = _decode_frame_torchcodec(video_path, frame_index)
+    else:
+        arr = _decode_frame_av(video_path, frame_index, fps)
+    arr = np.asarray(arr)
+    if arr.ndim != 3:
+        raise ValueError(
+            f"{video_path}: decoded frame has unexpected ndim {arr.ndim} shape {arr.shape}"
+        )
+    if expected_hw is not None:
+        h, w = int(expected_hw[0]), int(expected_hw[1])
+        if arr.shape[-1] == 3 and (arr.shape[0], arr.shape[1]) == (h, w):
+            arr = np.transpose(arr, (2, 0, 1))  # HWC → CHW
+        elif (arr.shape[1], arr.shape[2]) == (h, w):
+            pass  # 已是 CHW
+        else:
+            raise ValueError(
+                f"{video_path}: decoded frame shape {arr.shape} inconsistent with "
+                f"expected video dims {(h, w)} (info.json video.height/width)"
+            )
+    elif arr.shape[0] != 3 and arr.shape[-1] == 3:
+        arr = np.transpose(arr, (2, 0, 1))  # 假設 HWC → CHW
+    return np.ascontiguousarray(arr, dtype=np.uint8)
+
+
 def load_locoman(
     hub_id: str = LOCOMAN_HUB_ID,
     config: Optional[str] = None,
     root: Optional[str] = None,
     split: str = "train",
 ) -> HFDataset:
-    """Load the LocoMan release as a raw ``datasets.Dataset``（skeleton）.
+    """Load the LocoMan release as a raw ``datasets.Dataset``.
 
     官方 Hub repo：``Zhutengjie/LocoMan``（2026-12-22 查证：public、
     parquet、LeRobot v2.1 标签、10M–100M rows；configs ``default``＝
     MuJoCo 4,549 eps / ``isaacsim_left``＝Isaac Sim 500 eps）。
 
-    行为（INTERFACES §7.1 skeleton）：
+    行为（INTERFACES §7.1；E1/R3 resolved 2026-12-24）：
 
-    1. ``root`` 给了本地目录 → 收集 ``**/*.parquet`` 以 parquet builder 载入；
-       否则从 Hub ``load_dataset(hub_id, config, split)`` 载入。
-    2. 以 :func:`map_lerobot_v21_columns` 对账栏位；失败 raise
-       :class:`LocoManMappingError`（列出观察栏位）。
-    3. 回传**原始 LeRobot 列**的 ``datasets.Dataset``。canonical 化
-       （影像由 videos 解码、action chunk 切窗、proprio 拆分）依赖
-       Risk R3 查证后的映射与 server 端解码栈——TODO(R3)，不在本机猜。
+    1. ``root`` 為本地 LeRobot v2.1 release 目录（含 ``meta/info.json``）
+       → real-mode tabular 路徑（:func:`_load_locoman_real_root`）：驗證
+       info.json＋episode discovery＋G1-real 欄位對账（VERIFIED
+       2026-12-24）→ 回传原始栏位的 memory-mapped parquet builder
+       dataset。**設計選擇（文件化）**：影像幀不在此物料化（記憶體護欄，
+       INTERFACES §7.1）；canonical 組裝（video decode、action 切窗、
+       proprio 拆分）在 :class:`LocoManDataset` real mode 隨需串流。
+    2. ``root`` 為其他本地目录（無 ``meta/info.json``）→ 收集
+       ``**/*.parquet`` 以 parquet builder 載入（legacy/generic 路徑，
+       行為不變）。
+    3. 否則從 Hub ``load_dataset(hub_id, config, split)`` 載入（行為不變）。
+    4. 欄位對账：real-root 路徑用 :func:`map_g1_real_columns`（VERIFIED
+       G1 schema）；generic/Hub 路徑用 :func:`map_lerobot_v21_columns`。
+       失敗 raise :class:`LocoManMappingError`（列出觀察栏位——不猜）。
 
     Args:
         hub_id: HF Hub repo id（默认 ``Zhutengjie/LocoMan``）。
         config: Hub dataset config 名（如 ``"default"``/``"isaacsim_left"``；
             本地 ``root`` 模式忽略）。
-        root: 本地 LeRobot-parquet 目录（优先于 Hub）。
+        root: 本地 LeRobot 目录（优先于 Hub；含 ``meta/info.json`` 時走
+            real-mode tabular 路徑）。
         split: Hub split 名（本地 parquet 模式固定 ``"train"``）。
 
     Returns:
@@ -746,13 +1550,18 @@ def load_locoman(
 
     Raises:
         FileNotFoundError: ``root`` 不存在或找不到 parquet 档案。
-        RuntimeError: Hub 载入失败（网路/权限；訊息含 Risk R3 提示）。
+        ValueError: real-root 的 ``meta/info.json`` 無法驗證或無可解析
+            episode。
+        RuntimeError: Hub/本地 parquet 载入失败。
         LocoManMappingError: 栏位映射失败（列出观察栏位）。
     """
     if root is not None:
         root_path = Path(root)
         if not root_path.exists():
             raise FileNotFoundError(f"LocoMan root not found: {root_path}")
+        if (root_path / "meta" / "info.json").is_file():
+            # 本地 LeRobot v2.1 release root → real-mode tabular 路徑。
+            return _load_locoman_real_root(root_path)
         files = sorted(str(p) for p in root_path.rglob("*.parquet"))
         if not files:
             raise FileNotFoundError(
@@ -774,8 +1583,64 @@ def load_locoman(
                 "remain unverified (never guess)."
             ) from exc
 
-    # 栏位对账（Risk R3）：失败 raise 并列出观察栏位。
+    # 栏位对账（generic/Hub 路徑；Risk R3 候選名——行為不變）：失败 raise
+    # 并列出观察栏位。
     map_lerobot_v21_columns(ds.column_names)
+    return ds
+
+
+def _load_locoman_real_root(root_path: Path) -> HFDataset:
+    """本地 LeRobot v2.1 release root → tabular（raw-column）HF dataset.
+
+    Real-mode 設計選擇（文件化；INTERFACES §7.1 記憶體約束）：回传
+    **原始欄位**的 memory-mapped parquet builder dataset（列延遲載入；
+    影像幀不物料化——canonical 組装在 :class:`LocoManDataset` real mode
+    隨需解碼）。驗證链：info.json（v2.x）→ episode discovery（video 配對
+    ＋warnings）→ 第一集 schema 對账（:func:`map_g1_real_columns`；漂移 →
+    LocoManMappingError 列出 observed）→ info.json totals 對账（warn on
+    mismatch、不 crash）。
+
+    Args:
+        root_path: LeRobot dataset root（含 ``meta/info.json``）。
+
+    Returns:
+        原始 LeRobot 栏位、G1-real 欄位驗證通過的 ``datasets.Dataset``。
+
+    Raises:
+        ValueError: ``meta/info.json`` 無法驗證或無可解析 episode。
+        FileNotFoundError: 找不到 episode parquet。
+        LocoManMappingError: 栏位對账失敗（列出 observed——不猜）。
+        RuntimeError: parquet builder 載入失敗。
+    """
+    warn_sink: List[str] = []
+    try:
+        info = _parse_real_info(root_path)
+    except _RealUnusable as exc:
+        raise ValueError(str(exc)) from exc
+    video_key = _resolve_video_key(info, warn_sink)
+    episode_paths = sorted(root_path.glob("data/**/episode_*.parquet"))
+    if not episode_paths:
+        raise FileNotFoundError(
+            f"no episode parquet files found under {root_path / 'data'} "
+            "(expected data/chunk-XXX/episode_XXXXXX.parquet)"
+        )
+    entries = _discover_real_episodes(
+        root_path, info, episode_paths, warn_sink, video_key
+    )
+    if not entries:
+        raise ValueError(
+            f"no parseable episode parquet files under {root_path / 'data'}"
+        )
+    _validate_first_episode_columns(entries[0].parquet_path)
+    _verify_real_counts(info, entries, warn_sink)
+    files = [str(entry.parquet_path) for entry in entries]
+    try:
+        ds = load_dataset("parquet", data_files=files, split="train")
+    except Exception as exc:  # noqa: BLE001 — surface as informative error
+        raise RuntimeError(
+            f"failed to load local LeRobot episode parquets under "
+            f"{root_path}: {exc}"
+        ) from exc
     return ds
 
 
@@ -798,6 +1663,11 @@ class LocoManDataset:
          "language": str, "task_id": str, "scene_id": str,
          "trajectory_id": str, "subgoal_annotations": list | None}
 
+    Real mode (G1 schema, VERIFIED 2026-12-24 isaacsim_left) widths:
+    joints 43/43, base_pose 7 (root_orientation 4 ⊕ projected_gravity 3),
+    com 3 (zeros placeholder — ``com_proxy``), action (16, 66); ``image``
+    comes from on-demand video decode instead of PIL storage.
+
     Two modes:
 
     * ``synthetic=True`` — deterministic MOCK rows via
@@ -809,11 +1679,21 @@ class LocoManDataset:
       ``max_samples``。Per-sample RNG is seeded from
       ``(SYNTH_SEED, split, trajectory, window)``, so samples are identical
       across runs and independent of access order.
-    * Real mode (``synthetic=False``) — LeRobot-format loader. Validates the
-      expected directory layout (module docstring) and raises
-      ``NotImplementedError`` on access until the field mapping is verified
-      server-side (Risk R3). Hub loading is available via
-      :func:`load_locoman`（skeleton；栏位映射失败会列出观察栏位）。
+    * Real mode (``synthetic=False``) — local LeRobot v2.1 release directory
+      (``root=``). Validates ``meta/info.json``/``meta/tasks.jsonl`` and the
+      VERIFIED G1-real parquet columns (E1/R3 resolved 2026-12-24), then
+      streams canonical samples lazily: per-episode parquet columns via a
+      bounded LRU (:data:`_EPISODE_CACHE_MAX`) and h264 video frames decoded
+      on demand in ``__getitem__`` (backend priority torchcodec → av/PyAV) —
+      the full release is never materialized in memory (INTERFACES §7.1).
+      Schema = ``"g1"``; DERIVED/PROXY fields are documented in
+      :meth:`summary` (``com_proxy`` flag; honest ``subgoal_annotations``
+      null). Column drift raises :class:`LocoManMappingError` listing
+      observed columns (never guess). A root whose meta files cannot be
+      validated degrades to skeleton mode: construction succeeds,
+      ``len()``/``__getitem__`` raise ``NotImplementedError`` with the
+      recorded reason. Hub/generic loading is available via
+      :func:`load_locoman`.
 
     Args:
         root: Dataset root directory. Required unless ``synthetic=True``.
@@ -827,7 +1707,10 @@ class LocoManDataset:
             instead of 78.
         max_samples: Cap the number of exposed samples (``None`` → all).
         image_height: Sample image height (default 376 = ``data.image_h``).
+            Real mode: fallback expected dims only — info.json video dims
+            win when declared (VERIFIED release: 376×672).
         image_width: Sample image width (default 672 = ``data.image_w``).
+            Real mode: fallback expected dims only (see ``image_height``).
 
     Raises:
         ValueError: Invalid arguments, or a real-mode root that is missing /
@@ -875,6 +1758,13 @@ class LocoManDataset:
         self.image_height = int(image_height)
         self.image_width = int(image_width)
         self.mock_label: Optional[str] = MOCK_LABEL if self.synthetic else None
+        # Schema per mode（任務 item 4）：synthetic → canonical29（位元精確
+        # 不变）；real → g1（VERIFIED 2026-12-24 isaacsim_left）。
+        self.robot_schema: str = "canonical29" if self.synthetic else "g1"
+        # Honesty flag（INTERFACES §7.4）：real mode 的 ``com`` 為 zeros
+        # placeholder（運動學 CoM 推導不在 pilot 範圍）；synthetic com 為
+        # MOCK 噪聲（由 mock_label 標注）。詳見 :meth:`summary`。
+        self.com_proxy: bool = not self.synthetic
 
         if self.synthetic:
             # HF datasets 存储层（确定性 MOCK；MOCK 标在 info.description）。
@@ -889,6 +1779,7 @@ class LocoManDataset:
             )
             self._n_samples = len(self._hf)
             self._episodes: List[Path] = []
+            self._real: Optional[_RealState] = None  # synthetic：無串流狀態
         else:
             self._hf = None
             if root is None:
@@ -908,16 +1799,11 @@ class LocoManDataset:
                 raise ValueError(
                     f"{root_path} does not look like a LeRobot dataset: expected "
                     "'meta/' plus 'data/' (or 'videos/') subdirectories. Expected "
-                    "layout: meta/info.json, meta/episodes.jsonl, "
+                    "layout (VERIFIED 2026-12-24, isaacsim_left): meta/info.json, "
+                    "meta/tasks.jsonl, meta/episodes.jsonl, "
                     "data/chunk-XXX/episode_XXXXXX.parquet, "
-                    "videos/chunk-XXX/<camera>/episode_XXXXXX.mp4 "
-                    "(TODO Risk R3: verify the actual LocoManBench release "
-                    "layout/field names server-side)."
+                    "videos/chunk-XXX/<video_key>/episode_XXXXXX.mp4."
                 )
-            # TODO(R3): episode discovery + field mapping must be calibrated
-            # against the actual LocoManBench release (LeRobot v2.1 field
-            # names, observation/action keys, subgoal timestamp availability
-            # for Long-Horizon tasks). Do not assume the layout above is exact.
             episodes = sorted(root_path.glob("data/**/episode_*.parquet"))
             if not episodes:
                 raise ValueError(
@@ -925,7 +1811,339 @@ class LocoManDataset:
                     "(expected data/chunk-XXX/episode_XXXXXX.parquet)"
                 )
             self._episodes = episodes
-            self._n_samples = -1  # unknown until metadata decoding (R3)
+            # Real-mode 索引：驗證 meta/* + discovery（E1/R3 resolved
+            # 2026-12-24）。meta 檔無法驗證 → skeleton 降級（構造成功；
+            # len()/__getitem__ raise NotImplementedError 附記錄原因）。
+            # 栏位漂移 → LocoManMappingError（fail-fast；不猜栏位名）。
+            self._real = self._build_real_state(root_path, episodes)
+            if self._real.skeleton_reason is not None:
+                self._n_samples = -1  # len()/__getitem__ raise（原因已記錄）
+            else:
+                total = self._real.total_windows
+                self._n_samples = (
+                    min(total, self.max_samples)
+                    if self.max_samples is not None
+                    else total
+                )
+
+    # -- real-mode streaming（E1/R3 resolved；lazy + bounded memory）----------
+
+    def _build_real_state(self, root_path: Path, episode_paths: List[Path]) -> _RealState:
+        """Validate meta/* files and build the lazy real-mode index.
+
+        ``meta/info.json``/``meta/tasks.jsonl`` unusable → skeleton
+        degradation（reason recorded；``len()``/``__getitem__`` raise
+        ``NotImplementedError``）。第一集 parquet 栏位漂移 →
+        :class:`LocoManMappingError` 直接抛出（fail-fast；不猜栏位名）。
+
+        Args:
+            root_path: LeRobot dataset root。
+            episode_paths: discovered ``data/**/episode_*.parquet``（非空）。
+
+        Returns:
+            :class:`_RealState`——``skeleton_reason=None`` 時為可用索引。
+        """
+        warn_sink: List[str] = []
+        try:
+            info = _parse_real_info(root_path)
+            video_key = _resolve_video_key(info, warn_sink)
+            entries = _discover_real_episodes(
+                root_path, info, episode_paths, warn_sink, video_key
+            )
+            if not entries:
+                raise _RealUnusable(
+                    f"no parseable episode parquet files under "
+                    f"{root_path / 'data'} (expected data/chunk-XXX/"
+                    "episode_XXXXXX.parquet)"
+                )
+            tasks = _parse_real_tasks(root_path, warn_sink)
+            _validate_first_episode_columns(entries[0].parquet_path)
+            _verify_real_counts(info, entries, warn_sink)
+            fps = _real_fps(info, warn_sink)
+            dims = _resolve_video_dims(info, video_key)
+        except _RealUnusable as exc:
+            return _RealState(
+                entries=[],
+                cum_offsets=[0],
+                total_windows=0,
+                fps=0.0,
+                tasks={},
+                video_key="",
+                expected_hw=None,
+                warnings=warn_sink + [str(exc)],
+                skeleton_reason=str(exc),
+                col_cache=OrderedDict(),
+            )
+        # Expected frame dims：info.json video dims 優先；constructor dims
+        # 為文件化 fallback（VERIFIED release：376×672）。
+        expected_hw = (
+            dims if dims is not None else (self.image_height, self.image_width)
+        )
+        cum: List[int] = [0]
+        for entry in entries:
+            cum.append(cum[-1] + entry.n_windows)
+        return _RealState(
+            entries=entries,
+            cum_offsets=cum,
+            total_windows=cum[-1],
+            fps=fps,
+            tasks=tasks,
+            video_key=video_key,
+            expected_hw=expected_hw,
+            warnings=warn_sink,
+            skeleton_reason=None,
+            col_cache=OrderedDict(),
+        )
+
+    def _episode_columns(self, entry: _RealEpisodeEntry) -> Dict[str, np.ndarray]:
+        """Bounded-LRU access to one episode's parquet columns.
+
+        記憶體護欄（INTERFACES §7.1）：最多 :data:`_EPISODE_CACHE_MAX` 集
+        （~4 集 × ~600 列 × ~117 floats ≈ 2 MB）；影片幀永不快取——逐
+        样本隨需解碼。
+
+        Args:
+            entry: the episode whose columns are needed.
+
+        Returns:
+            ``{column: ndarray}`` for :data:`_REAL_NEEDED_COLUMNS`。
+
+        Raises:
+            LocoManMappingError: 栏位漂移（列出 observed——不猜）。
+            ValueError: parquet 無法讀取/rows 非 frame-ordered。
+        """
+        assert self._real is not None
+        cache = self._real.col_cache
+        key = entry.episode_index
+        if key in cache:
+            cache.move_to_end(key)
+            return cache[key]
+        cols = _load_episode_columns(entry.parquet_path)
+        cache[key] = cols
+        while len(cache) > _EPISODE_CACHE_MAX:
+            cache.popitem(last=False)
+        return cols
+
+    def _real_getitem(self, index: int) -> Dict[str, Any]:
+        """Real mode：index → (episode, window) → 隨需解碼/組裝 sample。
+
+        Index 语义 mirrors synthetic（episode-major, window-minor）：每集
+        window ``w`` 覆蓋 action rows ``[w, w+CHUNK_H)``（完整窗、不
+        padding——``n_frames - CHUNK_H + 1``，與合成模式
+        ``SYNTH_TRAJ_LEN - CHUNK_H + 1`` 同语义）；``image``＝
+        ``frame_index == w`` 的影片幀（chunk 開始時的觀察）。
+
+        HONESTY（INTERFACES §7.4；DERIVED/PROXY 非量測——詳見
+        :meth:`summary`）：``joints_vel`` 為向後有限差分（首幀 zeros；
+        per-frame delta @ fps）；``base_pose`` 為 quat⊕gravity 7-dim
+        proxy；``com`` 為 zeros placeholder（``com_proxy``）；
+        ``scene_id`` 為 episode-index proxy（episodes.jsonl 欄位存在時
+        除外）；``subgoal_annotations`` 為 honest ``None``。
+
+        Args:
+            index: sample index（支援負索引）。
+
+        Returns:
+            numpy sample dict（INTERFACES §4.11 契約；real schema＝G1：
+            proprio 43/43/7/3、action (16, 66)、image (3, H, W) uint8）。
+
+        Raises:
+            IndexError: index 超出範圍。
+            FileNotFoundError: 該集影片檔缺席（construction 時已 warn）。
+            LocoManMappingError: 該集栏位漂移（列出 observed）。
+            KeyError: parquet ``task_index`` 不在 meta/tasks.jsonl。
+            ValueError: 資料完整性違規（row order/長度不符）。
+        """
+        state = self._real
+        assert state is not None and state.skeleton_reason is None
+        n = self._n_samples
+        i = int(index)
+        if i < 0:
+            i += n
+        if not 0 <= i < n:
+            raise IndexError(f"index {index} out of range for {n} samples")
+        pos = bisect.bisect_right(state.cum_offsets, i) - 1
+        entry = state.entries[pos]
+        window = i - state.cum_offsets[pos]
+        cols = self._episode_columns(entry)
+        states = cols["observation.state"]  # (T, 43) float64
+        if window + CHUNK_H > states.shape[0]:
+            raise ValueError(
+                f"episode {entry.episode_index:06d}: window {window} + CHUNK_H "
+                f"{CHUNK_H} exceeds {states.shape[0]} parquet rows "
+                "(episodes.jsonl 'length' disagrees with the parquet?)"
+            )
+        if entry.video_path is None:
+            raise FileNotFoundError(
+                f"episode {entry.episode_index:06d}: video file missing (warned "
+                f"at construction); cannot decode image for frame {window}"
+            )
+        image = _decode_video_frame(
+            entry.video_path, window, state.fps, state.expected_hw
+        )
+        joints_pos = np.asarray(states[window], dtype=np.float32)
+        if window == 0:
+            # DERIVED：首幀無 episode 內前帧 → zeros（文件化為推導值；
+            # 非量測速度）。
+            joints_vel = np.zeros(G1_STATE_DIM, dtype=np.float32)
+        else:
+            joints_vel = np.asarray(
+                states[window] - states[window - 1], dtype=np.float32
+            )
+        base_pose = np.concatenate(
+            [
+                np.asarray(
+                    cols["observation.root_orientation"][window], dtype=np.float32
+                ),
+                np.asarray(
+                    cols["observation.projected_gravity"][window], dtype=np.float32
+                ),
+            ]
+        )
+        com = np.zeros(COM_DIM, dtype=np.float32)  # PLACEHOLDER（com_proxy）
+        motion = np.asarray(
+            cols["action.motion_token"][window : window + CHUNK_H], dtype=np.float32
+        )
+        left = np.asarray(
+            cols["action.left_hand_close"][window : window + CHUNK_H],
+            dtype=np.float32,
+        ).reshape(CHUNK_H, 1)
+        right = np.asarray(
+            cols["action.right_hand_close"][window : window + CHUNK_H],
+            dtype=np.float32,
+        ).reshape(CHUNK_H, 1)
+        action = np.concatenate([motion, left, right], axis=1)
+        task_index = int(cols["task_index"][window])
+        if task_index not in state.tasks:
+            raise KeyError(
+                f"task_index {task_index} (episode {entry.episode_index:06d}, "
+                f"frame {window}) not in meta/tasks.jsonl "
+                f"(known: {sorted(state.tasks)})"
+            )
+        return {
+            "image": image,
+            "proprio": {
+                "joints_pos": joints_pos,
+                "joints_vel": joints_vel,
+                "base_pose": base_pose,
+                "com": com,
+            },
+            "action": action,
+            "language": state.tasks[task_index],
+            "task_id": f"task{task_index:03d}",
+            "scene_id": entry.scene_id,
+            "trajectory_id": f"ep{entry.episode_index:06d}",
+            # Honest null：release 無子任務標注（Long-Horizon subgoal
+            # timestamps 為 R3 follow-up）。
+            "subgoal_annotations": None,
+        }
+
+    def trajectory_index_groups(self) -> dict[str, list[int]]:
+        """Group sample indices by trajectory_id — decode-free (R6 pilot).
+
+        Real mode uses the episode cumulative window offsets
+        (``cum_offsets``; len == n_episodes + 1) — no video decode, no
+        parquet access. Synthetic mode (or skeleton-degraded real mode)
+        falls back to the duck-typed full scan (small deterministic sets).
+
+        Returns:
+            Mapping ``trajectory_id -> ascending sample indices``.
+        """
+        state = self._real
+        if state is not None and state.skeleton_reason is None:
+            groups: dict[str, list[int]] = {}
+            offs = state.cum_offsets
+            # max_samples 截斷：cum_offsets 涵蓋全部集數，clamp 到實際
+            # 有效樣本數（否則 group 會含 >= len(dataset) 的索引）。
+            limit = int(state.total_windows)
+            n = getattr(self, "_n_samples", limit)
+            if isinstance(n, int) and 0 <= n < limit:
+                limit = int(n)
+            for e, entry in enumerate(state.entries):
+                start = int(offs[e])
+                end = int(offs[e + 1]) if e + 1 < len(offs) else limit
+                end = min(end, limit)
+                if end > start:
+                    groups[f"ep{entry.episode_index:06d}"] = list(range(start, end))
+            return groups
+        groups = {}
+        for i in range(len(self)):
+            groups.setdefault(self[i]["trajectory_id"], []).append(i)
+        return groups
+
+    def summary(self) -> Dict[str, Any]:
+        """Honest result metadata/summary（INTERFACES §7.4 誠實紀律）.
+
+        Reports mode, schema, sample count and — for real mode — every
+        DERIVED/PROXY field, construction warnings and any skeleton
+        degradation reason. JSON-friendly（no ndarrays）。
+
+        Returns:
+            metadata dict。
+        """
+        out: Dict[str, Any] = {
+            "mode": "synthetic" if self.synthetic else "real",
+            "robot_schema": self.robot_schema,
+            "mock_label": self.mock_label,
+            "com_proxy": self.com_proxy,
+        }
+        if self.synthetic:
+            out["n_samples"] = self._n_samples
+            out["action_width"] = self.action_dim
+            return out
+        state = self._real
+        if state is None or state.skeleton_reason is not None:
+            out["n_samples"] = None
+            out["skeleton_reason"] = (
+                state.skeleton_reason
+                if state is not None
+                else "real-mode state not built"
+            )
+            out["warnings"] = list(state.warnings) if state is not None else []
+            return out
+        out.update(
+            {
+                "n_samples": self._n_samples,
+                "n_episodes": len(state.entries),
+                "total_frames": sum(e.n_frames for e in state.entries),
+                "fps": state.fps,
+                "video_key": state.video_key,
+                "image_hw": list(state.expected_hw) if state.expected_hw else None,
+                "action_width": self.action_dim,
+                "proprio_dims": {
+                    "joints_pos": G1_STATE_DIM,
+                    "joints_vel": G1_STATE_DIM,
+                    "base_pose": G1_BASE_POSE_DIM,
+                    "com": COM_DIM,
+                },
+                "warnings": list(state.warnings),
+                "derived_fields": {
+                    "joints_vel": (
+                        "backward finite difference of observation.state within "
+                        "the episode (first frame zeros; per-frame delta @ fps) "
+                        "— DERIVED, not measured"
+                    ),
+                    "base_pose": (
+                        "concat(root_orientation[4], projected_gravity[3]) — "
+                        "7-dim proxy for base pose (not the synthetic 6-dim "
+                        "pos+rpy)"
+                    ),
+                    "com": (
+                        "zeros(3) placeholder (com_proxy=True) — kinematic CoM "
+                        "derivation out of pilot scope"
+                    ),
+                    "scene_id": (
+                        "episodes.jsonl scene field when present, else "
+                        "episode-index-derived proxy (scene_epNNNN)"
+                    ),
+                    "subgoal_annotations": (
+                        "None — the release carries no sub-task labels "
+                        "(Long-Horizon subgoal timestamps: R3 follow-up)"
+                    ),
+                },
+            }
+        )
+        return out
 
     # -- HF datasets 存储层 ---------------------------------------------------
 
@@ -934,13 +2152,16 @@ class LocoManDataset:
         """The underlying canonical ``datasets.Dataset`` (INTERFACES §7.1).
 
         Raises:
-            RuntimeError: 若为 real mode（解码栈 server-side，Risk R3）。
+            RuntimeError: real mode（延遲串流；無 HF dataset 物料化）。
         """
         if self._hf is None:
             raise RuntimeError(
-                ".hf_dataset is not available in real mode (the LeRobot decode/"
-                "mapping stack is server-side, Risk R3); use load_locoman() or "
-                "synthetic=True."
+                ".hf_dataset is not available in real mode: real mode streams "
+                "rows lazily (per-episode parquet LRU + on-demand video "
+                "decode) and never materializes an HF dataset (memory guard, "
+                "INTERFACES §7.1). Use load_locoman(root=...) for a tabular "
+                "raw-column HF view, or synthetic=True for the HF-backed MOCK "
+                "dataset."
             )
         return self._hf
 
@@ -1006,6 +2227,11 @@ class LocoManDataset:
         obj.image_width = DEFAULT_IMAGE_W
         obj._hf = hf
         obj._episodes = []
+        # 存储的 dataset 必為 synthetic（real mode 永不物料化 HF dataset）——
+        # real-mode 串流狀態由此路径不存在（文件化設計決策）。
+        obj.robot_schema = "canonical29"
+        obj.com_proxy = False
+        obj._real = None
         n = hf.num_rows
         if obj.max_samples is not None:
             n = min(n, obj.max_samples)
@@ -1016,19 +2242,39 @@ class LocoManDataset:
 
     @property
     def action_dim(self) -> int:
-        """Action width: 78 (64 SONIC + 14 finger) or 66 (binary hand)."""
+        """Action width per schema.
+
+        Real/G1 mode → 66（motion_token 64 + 2 hand-close，VERIFIED
+        2026-12-24；``locoman_binary_hand`` 不影響）。Synthetic → 78
+        （64 SONIC + 14 finger）或 66（``locoman_binary_hand``，§4.1）。
+        """
+        if not self.synthetic:
+            return G1_ACTION_DIM
         return SONIC_DIM + (BINARY_HAND_DIM if self.locoman_binary_hand else FINGER_DIM)
 
     # -- container protocol --------------------------------------------------
 
+    def _real_access_reason(self) -> Optional[str]:
+        """Skeleton 降級原因（可用時回傳 ``None``）。"""
+        state = self._real
+        if state is None:
+            return "real-mode state not built"
+        return state.skeleton_reason
+
     def __len__(self) -> int:
         if self.synthetic:
             return self._n_samples
-        raise NotImplementedError(_REAL_DECODE_MSG)
+        reason = self._real_access_reason()
+        if reason is not None:
+            raise NotImplementedError(f"{_REAL_DECODE_MSG}\nRecorded reason: {reason}")
+        return self._n_samples
 
     def __getitem__(self, index: int) -> Dict[str, Any]:
         if not self.synthetic:
-            raise NotImplementedError(_REAL_DECODE_MSG)
+            reason = self._real_access_reason()
+            if reason is not None:
+                raise NotImplementedError(f"{_REAL_DECODE_MSG}\nRecorded reason: {reason}")
+            return self._real_getitem(int(index))
         n = self._n_samples
         i = int(index)
         if i < 0:

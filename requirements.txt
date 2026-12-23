@@ -12,3 +12,5 @@ safetensors>=0.4
 transformers>=4.45
 datasets>=3.0
 pillow>=10.0
+# LocoMan real-mode video decoding (optional; PyAV bundles ffmpeg):
+# av>=12        # or: pip install -e ".[video]"

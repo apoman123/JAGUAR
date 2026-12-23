@@ -46,8 +46,10 @@ Honesty: with synthetic/mock data every output carries
 【目標】-style threshold is reported as achieved.
 
 Known limitations (documented, not silent):
-- Real (non-synthetic) LocoMan loading raises ``NotImplementedError`` until
-  the Risk R3 field mapping is verified server-side (dataset module).
+- Real (non-synthetic) LocoMan loading is supported since W4/R6 (verified G1
+  schema, INTERFACES §7): proprio dims follow ``dataset.robot_schema``
+  (g1 → 43 joints + 7-dim base_pose); derived/proxy fields are flagged,
+  never presented as measured.
 - ``training.ddp=true`` is not sharded for Stage C's anchor stream (each
   rank would see the same batches); a warning is logged. DDP integration
   belongs to BaseTrainer-level batch sharding.
@@ -450,6 +452,12 @@ def group_samples_by_trajectory(dataset: Any) -> dict[str, list[int]]:
     Returns:
         Mapping ``trajectory_id -> [sample indices]`` (ascending).
     """
+    # Fast path: LocoManDataset.trajectory_index_groups() is decode-free
+    # (real-mode cum_offsets — 避免分組時全量影片解碼，R6 pilot)；
+    # duck-typed fallback（小型 synthetic 集合）。
+    fast = getattr(dataset, "trajectory_index_groups", None)
+    if callable(fast):
+        return {str(k): list(v) for k, v in fast().items()}
     out: dict[str, list[int]] = {}
     for i in range(len(dataset)):
         sample = dataset[i]
@@ -845,6 +853,23 @@ class StageCJ1Trainer:
 
     # -- construction -------------------------------------------------------
 
+    @staticmethod
+    def proprio_dims_for_schema(robot_schema: str) -> tuple[int, int]:
+        """Proprio encoder widths per LocoMan robot schema (R6 integration).
+
+        Args:
+            robot_schema: ``"g1"`` (real LocoMan G1: 43 joints; base_pose =
+                root_orientation(4) ⊕ projected_gravity(3)) or
+                ``"canonical29"`` (synthetic canonical schema).
+
+        Returns:
+            ``(num_joints, base_dim)``. ``com_dim`` is always 3 — real mode
+            carries a zeros placeholder (``com_proxy``, dataset summary()).
+        """
+        if robot_schema == "g1":
+            return 43, 7
+        return 29, 6
+
     def build(self) -> "StageCJ1Trainer":
         """Construct dataset, encoder, latent caches, anchors, models, container.
 
@@ -854,7 +879,6 @@ class StageCJ1Trainer:
         Raises:
             ImportError: If torch is unavailable.
             ValueError: If no training anchors exist.
-            NotImplementedError: Real (non-synthetic) data decode — Risk R3.
         """
         torch = _require_torch()
         self._torch = torch
@@ -862,7 +886,7 @@ class StageCJ1Trainer:
         set_seed(int(self.cfg.get("training.seed", 0) or 0))
         self.device = torch.device("cpu")  # BaseTrainer.setup() 之後会搬到 cuda
 
-        # 資料集（synthetic=True 本機/server 煙霧用；real 路徑 Risk R3 待 server）
+        # 資料集（synthetic=True 煙霧用；real=LeRobot 目錄已支援——data.root，R6/W4）
         from jaguar.data.locoman_dataset import LocoManDataset
 
         self.dataset = LocoManDataset(
@@ -886,6 +910,10 @@ class StageCJ1Trainer:
             mock=p.encoder_mock,
             seed=p.encoder_seed,
         )
+        # Real data + ViT-L encode is too slow on CPU → GPU when available
+        # (setup() 之後搬可訓練 container；這裡只搬凍結 encoder——R6 pilot)。
+        if torch.cuda.is_available():
+            encoder.to(torch.device("cuda"))
         patch_dim = int(encoder.patch_dim)
         num_patches = int(encoder.num_patches)
         self.encoder_mock = bool(getattr(encoder, "is_mock", False))
@@ -938,6 +966,7 @@ class StageCJ1Trainer:
                     x = fn.interpolate(
                         x, size=(p.resolution, p.resolution), mode="bilinear", align_corners=False
                     )
+                x = x.to(encoder.device)  # GPU encode when available（R6 pilot）
                 outs.append(encoder.encode(x).float().cpu().numpy())
         return np.concatenate(outs, axis=0).astype(np.float32)
 
@@ -991,9 +1020,15 @@ class StageCJ1Trainer:
         feasibility_head = FeasibilityHead(JaguarFeasibilityHeadConfig(
             state_dim=p.feas_state_dim, hidden=p.feas_hidden, out_dim=p.feas_out_dim
         ))
-        # ProprioEncoder 可訓練（§4.2 codec；凍結的只有視覺 encoder）
+        # ProprioEncoder 可訓練（§4.2 codec；凍結的只有視覺 encoder）。
+        # Mode-aware dims（R6）：g1 real schema = 43 joints + base_pose 7-dim
+        # （quat⊕gravity）；canonical29 synthetic = 29 + 6。com_dim 恆 3
+        # （real 模式為 zeros placeholder——com_proxy，dataset summary()）。
+        schema = str(getattr(self.dataset, "robot_schema", "canonical29"))
+        num_joints, base_dim = self.proprio_dims_for_schema(schema)
         proprio_encoder = ProprioEncoder(JaguarProprioEncoderConfig(
-            num_joints=29, base_dim=6, com_dim=3, hidden=256, out_dim=PROPRIO_DIM
+            num_joints=num_joints, base_dim=base_dim, com_dim=3,
+            hidden=256, out_dim=PROPRIO_DIM
         ))
         self.models = {
             "predictor": predictor,

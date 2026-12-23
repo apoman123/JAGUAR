@@ -8,21 +8,30 @@ synthetic sample contract (field names/shapes/dtypes), determinism,
 binary-hand switch (78→66), real-mode error paths, collator stacking,
 plus W4 HF-datasets layers (canonical Features, build_synthetic_locoman,
 load_locoman LeRobot v2.1 mapping, .hf_dataset/save_to_disk/load_from_disk,
-constants re-export from jaguar.constants).
+constants re-export from jaguar.constants), plus REAL-mode LeRobot v2.1
+fixtures (av-gated: sample contract, h264 decode correctness, finite-
+difference joints_vel, action window semantics, determinism, schema-mismatch
+raises, skeleton degradation; VERIFIED 2026-12-24 isaacsim_left schema).
 """
 
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import numpy as np
 import pytest
 
+from jaguar.data import locoman_dataset as locoman_mod
 from jaguar.data.locoman_dataset import (
     BINARY_HAND_DIM,
     CATEGORIES,
     CHUNK_H,
     FINGER_DIM,
+    G1_ACTION_DIM,
+    G1_BASE_POSE_DIM,
+    G1_STATE_DIM,
+    G1_VIDEO_KEY,
     NUM_JOINTS,
     SONIC_DIM,
     LocoManCollator,
@@ -33,6 +42,7 @@ from jaguar.data.locoman_dataset import (
     build_synthetic_locoman,
     load_locoman,
     locoman_features,
+    map_g1_real_columns,
     map_lerobot_v21_columns,
 )
 from jaguar.constants import ACTION_DIM, BINARY_ACTION_DIM, CHUNK
@@ -606,3 +616,572 @@ def test_load_locoman_mapping_failure_lists_observed(tmp_path):
         load_locoman(root=str(tmp_path))
     msg = str(exc_info.value)
     assert "mystery_a" in msg and "mystery_b" in msg
+
+
+# -- REAL-mode fixtures + tests (LeRobot v2.1 local dir; av-gated) -------------
+# Fixture schema mirrors the VERIFIED 2026-12-24 isaacsim_left probe (task
+# contract — do not re-probe): meta/info.json + tasks.jsonl + episodes.jsonl,
+# data/chunk-000/episode_XXXXXX.parquet (14 VERIFIED columns, NO image),
+# videos/chunk-000/<video_key>/episode_XXXXXX.mp4 (h264/yuv420p). Video
+# content is deterministic frame-varying solid colors so decode correctness
+# is checkable (h264 solid-color round-trip error ≤ ~5 at crf 18; palette
+# min pairwise L∞ gap ≥ 30 → nearest-color identification is unique).
+
+_FIXTURE_H, _FIXTURE_W = 32, 48  # small res; H≠W catches CHW/HWC transposes
+_FIXTURE_FPS = 50
+_FIXTURE_TASKS = (
+    "Open the microwave door, then close it.",
+    "Pick up the cup and place it on the shelf.",
+    "Wipe the table with the cloth.",
+)
+
+
+def _fixture_color(t: int, ep: int):
+    """Deterministic solid RGB color for fixture video frame ``t`` of episode ``ep``.
+
+    Channel grids: R step 50, G step 60, B step 30 → any two distinct colors
+    differ by ≥ 30 in some channel (h264 crf-18 solid-color decode error is
+    ≤ ~5 → nearest-palette identification is unique and tolerances are safe).
+    Collision-free over t ∈ [0, 20), ep ∈ [0, 3) (verified algebraically:
+    simultaneous congruences force Δt ≡ 0 mod 20 and Δep = 0).
+    """
+    r = 30 + ((3 * t + 11 * ep) % 5) * 50
+    g = 30 + ((5 * t + 13 * ep) % 4) * 60
+    b = 100 + ((7 * t + 3 * ep) % 5) * 30
+    return (r, g, b)
+
+
+def _write_fixture_video(path: Path, n_frames: int, fps: int, height: int, width: int, ep: int):
+    """Encode a deterministic solid-color h264/yuv420p mp4 with PyAV (probe-verified API)."""
+    import av
+    from fractions import Fraction
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    container = av.open(str(path), "w")
+    stream = container.add_stream("libx264", rate=fps)
+    stream.cctx.width = width
+    stream.cctx.height = height
+    stream.cctx.pix_fmt = "yuv420p"
+    stream.cctx.options = {"crf": "18", "preset": "ultrafast", "g": "8"}
+    for t in range(n_frames):
+        img = np.empty((height, width, 3), dtype=np.uint8)
+        img[:, :] = _fixture_color(t, ep)
+        frame = av.VideoFrame.from_ndarray(img, format="rgb24")
+        frame.pts = t
+        frame.time_base = Fraction(1, fps)
+        for pkt in stream.encode(frame):
+            container.mux(pkt)
+    for pkt in stream.encode():
+        container.mux(pkt)
+    container.close()
+
+
+def _write_fixture_parquet(
+    path: Path,
+    ep: int,
+    n_frames: int,
+    fps: int,
+    n_tasks: int,
+    global_offset: int,
+    corrupt: dict | None = None,
+):
+    """Write one episode parquet with the VERIFIED 14 columns (deterministic content).
+
+    Content choices make canonical assembly checkable exactly:
+    * ``observation.state[t, j] = 0.25*t + 0.01*j`` → finite-difference
+      ``joints_vel`` is exactly 0.25 for t ≥ 1 (0.25 is float-exact).
+    * ``action.motion_token[t, k] = ((t*64 + k + 13*ep) % 97) * 0.0625``
+      (episode-dependent, float32-exact multiples of 1/16).
+    * ``root_orientation``/``projected_gravity`` use float-exact steps.
+    """
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    t = np.arange(n_frames)
+    state = (0.25 * t[:, None] + 0.01 * np.arange(G1_STATE_DIM)[None, :]).astype(np.float64)
+    orientation = np.stack(
+        [np.ones(n_frames), t * 0.0625, t * 0.03125, np.zeros(n_frames)], axis=1
+    )
+    gravity = np.stack([t * 0.0625, np.zeros(n_frames), -np.ones(n_frames)], axis=1)
+    eef = np.zeros((n_frames, 14))
+    cpp = np.zeros((n_frames, 4))
+    cpp[:, 0] = 1.0
+    init_quat = np.zeros((n_frames, 4))
+    init_quat[:, 3] = 1.0
+    motion = (
+        (t[:, None] * SONIC_DIM + np.arange(SONIC_DIM)[None, :] + 13 * ep) % 97
+    ) * 0.0625
+    motion = motion.astype(np.float64)
+    left = (t % 2).astype(np.float32)[:, None]
+    right = ((t // 2) % 2).astype(np.float32)[:, None]
+    columns = {
+        "observation.state": state,
+        "observation.eef_state": eef,
+        "observation.root_orientation": orientation,
+        "observation.projected_gravity": gravity,
+        "observation.cpp_rotation_offset": cpp,
+        "observation.init_base_quat": init_quat,
+        "action.motion_token": motion,
+        "action.left_hand_close": left,
+        "action.right_hand_close": right,
+        "timestamp": (t / fps).astype(np.float32),
+        "frame_index": t.astype(np.int64),
+        "episode_index": np.full(n_frames, ep, dtype=np.int64),
+        "index": np.arange(global_offset, global_offset + n_frames, dtype=np.int64),
+        "task_index": np.full(n_frames, ep % n_tasks, dtype=np.int64),
+    }
+    if corrupt:
+        columns = {corrupt.get(name, name): arr for name, arr in columns.items()}
+    arrays = {}
+    for name, arr in columns.items():
+        if arr.ndim == 2:
+            list_type = pa.float32() if arr.dtype == np.float32 else pa.float64()
+            arrays[name] = pa.array(arr.tolist(), type=pa.list_(list_type))
+        else:
+            arrays[name] = pa.array(arr)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    pq.write_table(pa.table(arrays), str(path))
+
+
+def _build_lerobot_fixture(
+    root,
+    n_episodes: int = 3,
+    n_frames: int = 20,
+    height: int = _FIXTURE_H,
+    width: int = _FIXTURE_W,
+    fps: int = _FIXTURE_FPS,
+    n_tasks: int = 3,
+    with_videos: bool = True,
+    corrupt_columns: dict | None = None,
+    total_episodes_override: int | None = None,
+    drop_codebase_version: bool = False,
+    scene_ep0: str | None = "scene_kitchen",
+) -> Path:
+    """Build a tiny deterministic LeRobot v2.1-style fixture dir (av required).
+
+    Layout mirrors the VERIFIED 2026-12-24 isaacsim_left schema. Defaults:
+    3 episodes × 20 frames × 32×48 @ 50 fps → 3 × (20 − 16 + 1) = 15
+    sliding-window samples. Episode 0 carries an episodes.jsonl ``scene_id``
+    field (exercises the scene-field path); episodes 1..2 fall back to the
+    documented episode-index proxy.
+    """
+    pytest.importorskip("av")
+    root = Path(root)
+    (root / "meta").mkdir(parents=True, exist_ok=True)
+    (root / "data" / "chunk-000").mkdir(parents=True, exist_ok=True)
+    if with_videos:
+        (root / "videos" / "chunk-000" / G1_VIDEO_KEY).mkdir(parents=True, exist_ok=True)
+
+    info = {
+        "codebase_version": "v2.1",
+        "robot_type": "unitree_g1",
+        "fps": fps,
+        "total_episodes": (
+            n_episodes if total_episodes_override is None else total_episodes_override
+        ),
+        "total_frames": n_episodes * n_frames,
+        "total_tasks": n_tasks,
+        "total_chunks": 1,
+        "chunks_size": 1000,
+        "data_path": "data/chunk-{episode_chunk:03d}/episode_{episode_index:06d}.parquet",
+        "video_path": (
+            "videos/chunk-{episode_chunk:03d}/{video_key}/episode_{episode_index:06d}.mp4"
+        ),
+        "features": {
+            G1_VIDEO_KEY: {
+                "dtype": "video",
+                "shape": [height, width, 3],
+                "video.height": height,
+                "video.width": width,
+                "video.codec": "h264",
+                "video.pix_fmt": "yuv420p",
+                "video.fps": fps,
+            },
+            "observation.state": {"dtype": "float64", "shape": [G1_STATE_DIM]},
+            "action.motion_token": {"dtype": "float64", "shape": [SONIC_DIM]},
+        },
+    }
+    if drop_codebase_version:
+        info.pop("codebase_version")
+    (root / "meta" / "info.json").write_text(json.dumps(info), encoding="utf-8")
+
+    task_texts = (_FIXTURE_TASKS * ((n_tasks + 2) // 3))[:n_tasks]
+    with (root / "meta" / "tasks.jsonl").open("w", encoding="utf-8") as fh:
+        for i, text in enumerate(task_texts):
+            fh.write(json.dumps({"task_index": i, "task": text}) + "\n")
+    with (root / "meta" / "episodes.jsonl").open("w", encoding="utf-8") as fh:
+        for ep in range(n_episodes):
+            rec = {
+                "episode_index": ep,
+                "tasks": [task_texts[ep % n_tasks]],
+                "length": n_frames,
+            }
+            if ep == 0 and scene_ep0 is not None:
+                rec["scene_id"] = scene_ep0
+            fh.write(json.dumps(rec) + "\n")
+
+    for ep in range(n_episodes):
+        _write_fixture_parquet(
+            root / "data" / "chunk-000" / f"episode_{ep:06d}.parquet",
+            ep,
+            n_frames,
+            fps,
+            n_tasks,
+            ep * n_frames,
+            corrupt=corrupt_columns,
+        )
+        if with_videos:
+            _write_fixture_video(
+                root / "videos" / "chunk-000" / G1_VIDEO_KEY / f"episode_{ep:06d}.mp4",
+                n_frames,
+                fps,
+                height,
+                width,
+                ep,
+            )
+    return root
+
+
+def _expected_fixture_action(ep: int, window: int, n_frames: int = 20) -> np.ndarray:
+    """Exact expected (CHUNK_H, 66) action window for fixture episode/window."""
+    rows = []
+    k = np.arange(SONIC_DIM)
+    for i in range(CHUNK_H):
+        t = window + i
+        motion = ((t * SONIC_DIM + k + 13 * ep) % 97) * 0.0625
+        rows.append(
+            np.concatenate(
+                [motion.astype(np.float32), [float(t % 2), float((t // 2) % 2)]]
+            )
+        )
+    return np.stack(rows).astype(np.float32)
+
+
+def test_real_mode_sample_contract(tmp_path):
+    """Real-mode canonical sample: keys/shapes/dtypes/ids/language join (VERIFIED schema)."""
+    pytest.importorskip("av")
+    root = _build_lerobot_fixture(tmp_path / "lerobot")
+    ds = LocoManDataset(
+        root=str(root),
+        synthetic=False,
+        image_height=_FIXTURE_H,
+        image_width=_FIXTURE_W,
+    )
+    # 3 episodes × (20 − 16 + 1) windows = 15（episode-major, window-minor）.
+    assert len(ds) == 15
+    assert ds.robot_schema == "g1"
+    assert ds.com_proxy is True
+    assert ds.action_dim == G1_ACTION_DIM == 66
+    summary = ds.summary()
+    assert summary["mode"] == "real"
+    assert summary["n_samples"] == 15
+    assert summary["warnings"] == []
+
+    s = ds[0]  # ep0, window 0
+    assert set(s) == {
+        "image",
+        "proprio",
+        "action",
+        "language",
+        "task_id",
+        "scene_id",
+        "trajectory_id",
+        "subgoal_annotations",
+    }
+    assert s["image"].shape == (3, _FIXTURE_H, _FIXTURE_W)
+    assert s["image"].dtype == np.uint8
+    p = s["proprio"]
+    assert set(p) == {"joints_pos", "joints_vel", "base_pose", "com"}
+    assert p["joints_pos"].shape == (G1_STATE_DIM,)
+    assert p["joints_pos"].dtype == np.float32
+    assert p["joints_vel"].shape == (G1_STATE_DIM,)
+    assert p["base_pose"].shape == (G1_BASE_POSE_DIM,)  # 7 = quat(4) ⊕ gravity(3)
+    assert p["com"].shape == (3,)
+    assert np.all(p["com"] == 0.0)  # documented placeholder（com_proxy）
+    assert s["action"].shape == (CHUNK_H, G1_ACTION_DIM)
+    assert s["action"].dtype == np.float32
+    # language join：parquet task_index → tasks.jsonl（VERIFIED 示例指令）。
+    assert s["language"] == _FIXTURE_TASKS[0]
+    assert s["task_id"] == "task000"
+    assert s["trajectory_id"] == "ep000000"
+    assert s["scene_id"] == "scene_kitchen"  # episodes.jsonl field path
+    assert s["subgoal_annotations"] is None  # honest null（release 無子任務標注）
+    # window 0 proprio：state[0, j] = 0.01*j；base_pose = [1,0,0,0, 0,0,-1] exact.
+    assert np.allclose(p["joints_pos"], 0.01 * np.arange(G1_STATE_DIM), atol=1e-5)
+    assert np.allclose(p["base_pose"], [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, -1.0], atol=0.0)
+
+    s5 = ds[5]  # ep1, window 0
+    assert s5["trajectory_id"] == "ep000001"
+    assert s5["task_id"] == "task001"
+    assert s5["language"] == _FIXTURE_TASKS[1]
+    assert s5["scene_id"] == "scene_ep0001"  # episode-index proxy（documented）
+
+    # collator 與 real samples 相容（mode-agnostic stacking）。
+    batch = LocoManCollator()([ds[0], ds[5]])
+    assert batch["image"].shape == (2, 3, _FIXTURE_H, _FIXTURE_W)
+    assert batch["action"].shape == (2, CHUNK_H, G1_ACTION_DIM)
+    assert batch["proprio"]["joints_pos"].shape == (2, G1_STATE_DIM)
+    assert batch["proprio"]["base_pose"].shape == (2, G1_BASE_POSE_DIM)
+
+
+def test_real_mode_decode_correctness(tmp_path):
+    """Known frame pixel values survive h264 round-trip（solid-color palette）.
+
+    Checks window-start frames via ``__getitem__`` plus direct mid-GOP frames
+    (13/19 with keyframes at 0/8/16) via :func:`_decode_video_frame` — seek +
+    forward decode must recover the exact frame index.
+    """
+    pytest.importorskip("av")
+    root = _build_lerobot_fixture(tmp_path / "lerobot")
+    ds = LocoManDataset(
+        root=str(root), synthetic=False, image_height=_FIXTURE_H, image_width=_FIXTURE_W
+    )
+    palette = np.array(
+        [
+            (*_fixture_color(t, ep), t, ep)
+            for ep in range(3)
+            for t in range(20)
+        ],
+        dtype=np.int64,
+    )
+    rgb = palette[:, :3]
+
+    def _check(img: np.ndarray, t: int, ep: int) -> None:
+        assert img.shape == (3, _FIXTURE_H, _FIXTURE_W)  # H≠W → catches transposes
+        assert img.dtype == np.uint8
+        means = img.reshape(3, -1).mean(axis=1)
+        expected = np.array(_fixture_color(t, ep), dtype=np.float64)
+        # h264 solid-color round-trip error ≤ ~5 (probe-verified); allow 10.
+        assert np.abs(means - expected).max() <= 10.0
+        # Nearest-palette identification must be unique (min gap ≥ 30).
+        dists = np.abs(rgb - means[None, :]).sum(axis=1)
+        best = int(np.argmin(dists))
+        assert (int(palette[best, 3]), int(palette[best, 4])) == (t, ep)
+
+    # window-start frames: ds[0]→(ep0,f0), ds[7]→(ep1,f2), ds[14]→(ep2,f4).
+    _check(ds[0]["image"], 0, 0)
+    _check(ds[7]["image"], 2, 1)
+    _check(ds[14]["image"], 4, 2)
+
+    # direct decode beyond window range: mid-GOP frames (keyframes g=8).
+    video = root / "videos" / "chunk-000" / G1_VIDEO_KEY / "episode_000000.mp4"
+    for t in (0, 7, 13, 19):
+        img = locoman_mod._decode_video_frame(video, t, float(_FIXTURE_FPS), (_FIXTURE_H, _FIXTURE_W))
+        _check(img, t, 0)
+    # out-of-range frame → informative error（不静默）.
+    with pytest.raises(ValueError):
+        locoman_mod._decode_video_frame(video, 20, float(_FIXTURE_FPS), (_FIXTURE_H, _FIXTURE_W))
+
+
+def test_real_mode_joints_vel_finite_difference(tmp_path):
+    """joints_vel = backward finite difference of observation.state（DERIVED）.
+
+    First frame of each episode → exact zeros; later frames → exact 0.25
+    (fixture state delta); no cross-episode leakage.
+    """
+    pytest.importorskip("av")
+    root = _build_lerobot_fixture(tmp_path / "lerobot")
+    ds = LocoManDataset(
+        root=str(root), synthetic=False, image_height=_FIXTURE_H, image_width=_FIXTURE_W
+    )
+    # ep0 window 0 / ep1 window 0 / ep2 window 0 → zeros（episode-內无前帧）.
+    for i in (0, 5, 10):
+        assert np.all(ds[i]["proprio"]["joints_vel"] == 0.0)
+    # ep1 window 1（ds[6]）与 ep2 window 4（ds[14]）→ 精確 0.25（43 維全維）.
+    for i in (6, 14):
+        vel = ds[i]["proprio"]["joints_vel"]
+        assert vel.shape == (G1_STATE_DIM,)
+        assert np.all(vel == 0.25)
+    # joints_pos tracks the fixture pattern at the window frame.
+    s6 = ds[6]["proprio"]  # ep1, window 1 → state[1, j] = 0.25 + 0.01*j
+    assert np.allclose(s6["joints_pos"], 0.25 + 0.01 * np.arange(G1_STATE_DIM), atol=1e-5)
+    s14 = ds[14]["proprio"]  # ep2, window 4 → state[4, j] = 1.0 + 0.01*j
+    assert np.allclose(s14["joints_pos"], 1.0 + 0.01 * np.arange(G1_STATE_DIM), atol=1e-5)
+
+
+def test_real_mode_action_window_semantics(tmp_path):
+    """Action window = rows [w, w+16) of motion_token(64) ⊕ [left, right](2) = 66.
+
+    Mirrors synthetic windowing exactly（full windows, episode-major,
+    window-minor; sliding overlap between consecutive windows）.
+    """
+    pytest.importorskip("av")
+    root = _build_lerobot_fixture(tmp_path / "lerobot")
+    ds = LocoManDataset(
+        root=str(root), synthetic=False, image_height=_FIXTURE_H, image_width=_FIXTURE_W
+    )
+    assert len(ds) == 15  # 3 eps × 5 windows（20 − 16 + 1）
+    # exact per-window content（float32-exact fixture values）.
+    assert np.array_equal(ds[0]["action"], _expected_fixture_action(0, 0))
+    assert np.array_equal(ds[1]["action"], _expected_fixture_action(0, 1))
+    assert np.array_equal(ds[6]["action"], _expected_fixture_action(1, 1))  # ep1
+    assert np.array_equal(ds[14]["action"], _expected_fixture_action(2, 4))  # last window
+    # sliding overlap: window w rows 1..15 == window w+1 rows 0..14.
+    assert np.array_equal(ds[0]["action"][1:], ds[1]["action"][:-1])
+    assert np.array_equal(ds[6]["action"][1:], ds[7]["action"][:-1])
+    # hand-close columns are the binary commands（last 2 dims）.
+    a = ds[3]["action"]
+    assert set(np.unique(a[:, SONIC_DIM:]).tolist()) <= {0.0, 1.0}
+    # negative index + bounds.
+    assert np.array_equal(ds[-1]["action"], ds[14]["action"])
+    with pytest.raises(IndexError):
+        ds[15]
+    with pytest.raises(IndexError):
+        ds[-16]
+
+
+def test_real_mode_determinism(tmp_path):
+    """Two independent loads (and access-order shuffling) yield identical samples."""
+    pytest.importorskip("av")
+    root = _build_lerobot_fixture(tmp_path / "lerobot")
+    a = LocoManDataset(
+        root=str(root), synthetic=False, image_height=_FIXTURE_H, image_width=_FIXTURE_W
+    )
+    b = LocoManDataset(
+        root=str(root), synthetic=False, image_height=_FIXTURE_H, image_width=_FIXTURE_W
+    )
+    for i in (0, 6, 14):
+        sa, sb = a[i], b[i]
+        assert np.array_equal(sa["image"], sb["image"])
+        assert np.array_equal(sa["action"], sb["action"])
+        for key in sa["proprio"]:
+            assert np.array_equal(sa["proprio"][key], sb["proprio"][key])
+        assert sa["language"] == sb["language"]
+        assert sa["task_id"] == sb["task_id"]
+        assert sa["scene_id"] == sb["scene_id"]
+        assert sa["trajectory_id"] == sb["trajectory_id"]
+        assert sa["subgoal_annotations"] == sb["subgoal_annotations"]
+    # order independence within one instance（LRU 不改变数値）.
+    _ = [a[i] for i in (14, 2, 9, 0)]
+    first = LocoManDataset(
+        root=str(root), synthetic=False, image_height=_FIXTURE_H, image_width=_FIXTURE_W
+    )
+    assert np.array_equal(a[0]["image"], first[0]["image"])
+    assert np.array_equal(a[6]["action"], first[6]["action"])
+
+
+def test_real_mode_schema_mismatch_raises(tmp_path):
+    """Column drift → LocoManMappingError listing OBSERVED columns（不猜；fail-fast）."""
+    pytest.importorskip("av")
+    root = _build_lerobot_fixture(
+        tmp_path / "corrupt",
+        corrupt_columns={"action.motion_token": "action.motion_tokens"},
+    )
+    with pytest.raises(LocoManMappingError) as exc_info:
+        LocoManDataset(root=str(root), synthetic=False)
+    msg = str(exc_info.value)
+    assert "action.motion_token" in msg  # missing required column
+    assert "action.motion_tokens" in msg  # observed columns listed
+    # load_locoman real-root path validates identically.
+    with pytest.raises(LocoManMappingError) as exc_info2:
+        load_locoman(root=str(root))
+    assert "action.motion_tokens" in str(exc_info2.value)
+
+
+def test_map_g1_real_columns_identity_and_failure():
+    """map_g1_real_columns：VERIFIED 14 栏位全在 → identity；缺失 → 列出 observed."""
+    required = list(locoman_mod._G1_REAL_REQUIRED_COLUMNS)
+    assert len(required) == 14
+    mapping = map_g1_real_columns(required + ["extra_ignored_column"])
+    assert mapping == {name: name for name in required}
+    with pytest.raises(LocoManMappingError) as exc_info:
+        map_g1_real_columns(["weird_x", "weird_y"])
+    msg = str(exc_info.value)
+    assert "weird_x" in msg and "weird_y" in msg
+    assert "action.motion_token" in msg  # missing required listed
+
+
+def test_locoman_features_g1_variant():
+    """locoman_features(robot=...)：g1 → 43/43/7/3 + action 66；預設 schema 不变."""
+    feats = locoman_features(robot="g1")
+    assert feats["proprio"]["joints_pos"].length == G1_STATE_DIM == 43
+    assert feats["proprio"]["joints_vel"].length == G1_STATE_DIM
+    assert feats["proprio"]["base_pose"].length == G1_BASE_POSE_DIM == 7
+    assert feats["proprio"]["com"].length == 3
+    assert feats["action"].length == CHUNK_H
+    assert feats["action"].feature.length == G1_ACTION_DIM == 66
+    # binary-hand 旗標在 g1 下被忽略（action 恒為 66）。
+    assert (
+        locoman_features(locoman_binary_hand=False, robot="g1")["action"].feature.length
+        == 66
+    )
+    # 預設（canonical29）向後兼容：合成 schema 位元不变。
+    default = locoman_features()
+    assert default["proprio"]["joints_pos"].length == NUM_JOINTS == 29
+    assert default["proprio"]["base_pose"].length == 6
+    assert default["action"].feature.length == SONIC_DIM + FINGER_DIM == 78
+    binary = locoman_features(locoman_binary_hand=True)
+    assert binary["action"].feature.length == SONIC_DIM + BINARY_HAND_DIM == 66
+    with pytest.raises(ValueError):
+        locoman_features(robot="bogus")
+
+
+def test_real_mode_count_mismatch_warns_not_crash(tmp_path):
+    """info.json totals vs discovered：mismatch → warn（不 crash）；discovered 为准."""
+    pytest.importorskip("av")
+    root = _build_lerobot_fixture(tmp_path / "mismatch", total_episodes_override=99)
+    with pytest.warns(UserWarning):
+        ds = LocoManDataset(
+            root=str(root), synthetic=False, image_height=_FIXTURE_H, image_width=_FIXTURE_W
+        )
+    assert len(ds) == 15  # discovered counts win; no crash
+    warnings_list = ds.summary()["warnings"]
+    assert any("total_episodes" in w for w in warnings_list)
+
+
+def test_real_mode_missing_video_warns_and_fails_loud(tmp_path):
+    """Missing video file → construction warn + entry kept; access raises loudly."""
+    pytest.importorskip("av")
+    root = _build_lerobot_fixture(tmp_path / "partial")
+    (root / "videos" / "chunk-000" / G1_VIDEO_KEY / "episode_000001.mp4").unlink()
+    with pytest.warns(UserWarning, match="video file not found"):
+        ds = LocoManDataset(
+            root=str(root), synthetic=False, image_height=_FIXTURE_H, image_width=_FIXTURE_W
+        )
+    assert len(ds) == 15  # not silently dropped
+    assert ds[0]["image"].shape == (3, _FIXTURE_H, _FIXTURE_W)  # ep0 fine
+    with pytest.raises(FileNotFoundError):
+        _ = ds[5]  # ep1 window 0 — video missing
+
+
+def test_real_mode_skeleton_degradation_and_hf_dataset(tmp_path):
+    """Unvalidatable meta → skeleton（構造成功；len/getitem NotImplementedError）.
+
+    Valid real root → .hf_dataset/save_to_disk raise RuntimeError（real mode
+    延遲串流、不物料化 HF dataset——文件化設計決策）.
+    """
+    pytest.importorskip("av")
+    root = _build_lerobot_fixture(tmp_path / "skeleton", drop_codebase_version=True)
+    ds = LocoManDataset(root=str(root), synthetic=False)  # 構造成功（降級）
+    with pytest.raises(NotImplementedError) as exc_info:
+        len(ds)
+    assert "codebase_version" in str(exc_info.value)
+    with pytest.raises(NotImplementedError):
+        ds[0]
+    summary = ds.summary()
+    assert summary["mode"] == "real"
+    assert summary["n_samples"] is None
+    assert "codebase_version" in summary["skeleton_reason"]
+
+    valid = _build_lerobot_fixture(tmp_path / "valid")
+    ds_valid = LocoManDataset(
+        root=str(valid), synthetic=False, image_height=_FIXTURE_H, image_width=_FIXTURE_W
+    )
+    with pytest.raises(RuntimeError):
+        _ = ds_valid.hf_dataset
+    with pytest.raises(RuntimeError):
+        ds_valid.save_to_disk(str(tmp_path / "out"))
+
+
+def test_load_locoman_real_root_tabular(tmp_path):
+    """load_locoman(local LeRobot root) → raw-column memory-mapped HF dataset."""
+    pytest.importorskip("av")
+    root = _build_lerobot_fixture(tmp_path / "loader")
+    ds = load_locoman(root=str(root))
+    assert ds.num_rows == 60  # 3 eps × 20 frames（tabular only；影像不物料化）
+    assert "action.motion_token" in ds.column_names
+    assert "observation.state" in ds.column_names
+    assert "image" not in ds.column_names  # VERIFIED：parquet 無 image 栏位
+    row = ds[0]
+    assert len(row["observation.state"]) == G1_STATE_DIM
+    assert len(row["action.motion_token"]) == SONIC_DIM

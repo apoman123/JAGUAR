@@ -22,6 +22,7 @@ from jaguar.data.locoman_dataset import (
     build_synthetic_locoman,
     load_locoman,
     locoman_features,
+    map_g1_real_columns,
     map_lerobot_v21_columns,
 )
 from jaguar.data.reference_bank import ReferenceBank, ReferenceRecord
@@ -60,6 +61,7 @@ __all__ = [
     "latent_action_pseudo_labels",
     "load_locoman",
     "locoman_features",
+    "map_g1_real_columns",
     "map_lerobot_v21_columns",
     "save_stage_s_outputs",
     "segment_trajectories",
