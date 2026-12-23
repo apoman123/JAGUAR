@@ -152,29 +152,97 @@ class VJEPAEncoder:
     def _load_official(
         self, weights_path: Optional[str], resolution: int
     ) -> nn.Module:
-        """Adapter point for the official vjepa2 API (verify on server, Risk R1).
+        """載入官方 V-JEPA 2.1 encoder（transformers 路徑；Risk R1 已核對）。
+
+        HF 發布（``facebook/vjepa2-vitl-fpc64-256``，MIT）自带 transformers 原生
+        ``VJEPA2Model``（config.json＋model.safetensors）。encoder  consumption
+        ``pixel_values_videos`` 形状 ``(B, T, C, H, W)``（frame-first）；單張影像
+        以 ``T=1`` 送入，模型內部會把影格重複到 ``tubelet_size``（transformers
+        5.27.1 ``VJEPA2Embeddings`` 行為，2026-12-24 查證）。patch 特徵＝encoder
+        layernorm 後的骨幹 hidden states ``(B, P, d)``：``d = config.hidden_size``
+        （ViT-L＝1024；提案估計的 384 實為 predictor-head 寬度——Risk R1 核對
+        結果）、``P = (crop_size/patch_size)² = 256``（256px 協議解析度）。
+
+        前處理約定：輸入 ``(B, 3, H, W)`` float、[0,1] 尺度（ defensively：若
+        max > 1.5 視為 0–255 並 rescale）；雙線性 resize 到 ``crop_size`` 方形
+        （偏離 processor 的 shortest-edge＋center-crop——672×376 左頭相機会有
+        輕微長寬拉伸，如實記錄；crop-vs-stretch 可列 ablation）；ImageNet
+        mean/std 正規化（與 ``VJEPA2VideoProcessor`` 慣例一致）。
 
         Args:
-            weights_path: Checkpoint/repo directory.
-            resolution: Input resolution.
+            weights_path: 本地 HF 發布目錄（config.json＋model.safetensors）。
+            resolution: 管線宣稱的輸入解析度（僅記錄；模型以 config.crop_size
+                為準，輸入一律 resize 到 crop_size）。
 
         Returns:
-            Frozen encoder module exposing patch features ``(B, P, d)``.
+            凍結 wrapper module， exposing ``forward_features(images) -> (B, P, d)``。
 
         Raises:
-            RuntimeError: Until the server-side adapter is filled in — the
-                constructor then falls back to mock with a warning.
+            RuntimeError: weights_path 未配置。
+            FileNotFoundError: 目錄缺少 HF 發布檔案。
         """
         if weights_path is None:
             raise RuntimeError("weights_path not configured")
-        # TODO(server): wire to the installed facebookresearch/vjepa2 version,
-        # e.g. build config for variant/resolution, load checkpoint, expose
-        # .forward_features(images) -> (B, P, d); also set
-        # self._patch_dim / self._num_patches after loading.
-        raise RuntimeError(
-            "official V-JEPA 2.1 loading is an adapter point (plan Risk R1); "
-            "fill in _load_official against the installed vjepa2 version"
+        from transformers import VJEPA2Model
+
+        model = VJEPA2Model.from_pretrained(weights_path)
+        config = model.config
+        patch_size = (
+            config.patch_size
+            if isinstance(config.patch_size, int)
+            else config.patch_size[0]
         )
+        crop = int(config.crop_size)
+        patch_dim = int(config.hidden_size)
+        # T=1 → 內部 repeat 到 tubelet_size → 1 個時序 token 組 → P = 每幀 patch 數
+        num_patches = (crop // int(patch_size)) ** 2
+        logger.info(
+            "VJEPAEncoder: official V-JEPA 2 loaded — d=%d, P=%d, crop=%d "
+            "(wrapper resolution arg=%d; model crop_size wins)",
+            patch_dim, num_patches, crop, resolution,
+        )
+
+        mean = torch.tensor([0.485, 0.456, 0.406]).view(1, 3, 1, 1)
+        std = torch.tensor([0.229, 0.224, 0.225]).view(1, 3, 1, 1)
+
+        class _OfficialVJEPA(nn.Module):
+            """Adapter：``(B, 3, H, W)`` 影像 → 骨幹 patch 特徵 ``(B, P, d)``。"""
+
+            def __init__(self, backbone: VJEPA2Model) -> None:
+                super().__init__()
+                self.backbone = backbone
+                self.crop = crop
+
+            def forward_features(self, images: torch.Tensor) -> torch.Tensor:
+                """Encode a batch of images to patch features.
+
+                Args:
+                    images: ``(B, 3, H, W)`` float；[0,1]（或 0–255，自動
+                        rescale）。任意 H/W 雙線性 resize 到 ``crop`` 方形。
+
+                Returns:
+                    ``(B, P, d)`` layernorm 後 patch 特徵。
+                """
+                x = images
+                if x.dim() != 4 or x.shape[1] != 3:
+                    raise ValueError(f"expected (B, 3, H, W), got {tuple(x.shape)}")
+                if float(x.max()) > 1.5:  # defensive：0–255 尺度
+                    x = x / 255.0
+                if x.shape[-2:] != (self.crop, self.crop):
+                    x = nn.functional.interpolate(
+                        x, size=(self.crop, self.crop), mode="bilinear",
+                        align_corners=False,
+                    )
+                m = mean.to(device=x.device, dtype=x.dtype)
+                s = std.to(device=x.device, dtype=x.dtype)
+                x = (x - m) / s
+                vids = x.unsqueeze(2)  # (B, 1, 3, crop, crop) frame-first T=1
+                out = self.backbone.encoder(pixel_values_videos=vids)
+                return out.last_hidden_state
+
+        self._patch_dim = patch_dim
+        self._num_patches = num_patches
+        return _OfficialVJEPA(model)
 
     # -- inference ---------------------------------------------------------
 

@@ -6,9 +6,14 @@ seed: 0
 
 representation:
   encoder_variant: vitl        # vitl | vitb | vitg
-  resolution: 384
+  resolution: 256              # Risk R1 查證（2026-12-24）：官方 V-JEPA 2 ViT-L＝256px/patch16
+                               # → P=256、d=1024；提案估計 384/576 作廢（384 實為
+                               # predictor-head 寬度，非 encoder 輸出寬度）
   views: 1                     # LocoMan 協議主結果＝左頭單視角；多視角＝ablation A7
   backup_encoder: null         # "dinov3" 切换備援（§4.1）
+  weights_path: null           # 官方權重目錄（HF facebook/vjepa2-vitl-fpc64-256；
+                               # server 端 relative to repo root：weights/vjepa2-vitl-fpc64-256）；
+                               # null → MockVJEPA（標 MOCK）
   mock: false                  # server 有權重後设 false；本機煙霧用 true
   seed: 0
 
