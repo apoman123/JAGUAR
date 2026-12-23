@@ -8,3 +8,7 @@ numpy>=1.26
 einops>=0.7
 pyyaml>=6.0
 safetensors>=0.4
+# W4 refactor (2026-12-22): transformers-style modeling + HF datasets format
+transformers>=4.45
+datasets>=3.0
+pillow>=10.0

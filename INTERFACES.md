@@ -404,3 +404,119 @@ def score_drift_check(our_score: float, baseline_name: str, tol=None) -> dict  #
    → `held_out_split`（train 給 RAG-1/2；held-out 給 Stage V R1/R2）→ `qc_sample`（人類 QC）。
 5. **數值一致性**：torch 實作與 numpy 鏡像（energy）在随机輸入上必須數值一致
    （torch-gated 測試驗證；tol 1e-5）。
+
+---
+
+## 6. Modeling 契約（W4 重構：transformers style — 2026-12-22 使用者指示）
+
+> 指示：model 相关代码 follow HuggingFace transformers library style、要有 model config。
+> §4 的模块契约**类别名/方法签名/回传形状不变**；本节规定组织方式与构造方式的迁移。
+> 整合完成后 `src/jaguar/models/` 删除。
+
+### 6.1 套件组织（transformers 惯例）
+
+```
+src/jaguar/
+├── constants.py                     # torch-free 動作空間常數（唯一 source）
+└── modeling/
+    ├── configuration_jaguar.py      # 9 個 PretrainedConfig＋複合 JaguarConfig
+    │                                # ＋jaguar_config_from_cfg（YAML models.* 映射）
+    ├── modeling_predictor.py        # ActionConditionedPredictor(PreTrainedModel)
+    ├── modeling_energy.py           # SpatialDecomposedEnergy（torch-tolerant 例外 §6.4）
+    ├── modeling_flow_policy.py      # FlowPolicyHead(PreTrainedModel)
+    ├── modeling_lgf.py              # LatentGoalFlow(PreTrainedModel)
+    ├── modeling_discriminator.py    # LatentDiscriminator(PreTrainedModel)
+    ├── modeling_heads.py            # GroundingHead / FeasibilityHead(PreTrainedModel)
+    └── modeling_encoders.py         # ProprioEncoder / ActionEncoder(PreTrainedModel)
+```
+
+- `representation/encoders.py` → 常數自 `jaguar.constants` re-export＋類別 re-export shim（向後兼容；模块本就 torch-gated，無回歸）。
+- Import 迁移：`jaguar.models.predictor` → `jaguar.modeling.modeling_predictor`（其余类推）。
+- `modeling/__init__.py` exports 由 parent 於整合時定稿（agent 期間直接 import 子模块）。
+
+### 6.2 Config 契约（全部已落地于 configuration_jaguar.py）
+
+| Config 类 | model_type | 字段（默认＝现构造子默认） |
+|---|---|---|
+| JaguarPredictorConfig | jaguar_predictor | patch_dim=384, num_patches=576, action_dim=78, proprio_dim=256, feas_dim=3, hidden=512, depth=6, heads=8, M=4, context_window=3, horizon=8, use_rope=True, adaln=True |
+| JaguarEnergyConfig | jaguar_energy | lam=1.0, mu=1.0, nu=1.0, dist="l1" |
+| JaguarFlowPolicyConfig | jaguar_flow_policy | action_dim=78, chunk=16, cond_dim=None, hidden=512, depth=6, heads=8, beta_s=0.999 |
+| JaguarLGFConfig | jaguar_lgf | patch_dim=384, num_patches=576, subtask_dim=256, env_dim=64, hidden=512, depth=6, heads=8, J=8, steps=8（J/steps＝採樣預設） |
+| JaguarDiscriminatorConfig | jaguar_discriminator | patch_dim=384, cond_dim=None, hidden=256, spectral_norm=True, lgf_hidden=512 |
+| JaguarGroundingHeadConfig | jaguar_grounding_head | patch_dim=384, num_patches=576, text_dim=256, hidden=256 |
+| JaguarFeasibilityHeadConfig | jaguar_feasibility_head | state_dim=64, hidden=128, out_dim=3 |
+| JaguarProprioEncoderConfig | jaguar_proprio_encoder | num_joints=29, base_dim=6, com_dim=3, hidden=256, out_dim=256 |
+| JaguarActionEncoderConfig | jaguar_action_encoder | sonic_dim=64, finger_dim=14, chunk=16, out_dim=256, locoman_binary_hand=False, binary_hand_dim=2 |
+| **JaguarConfig**（复合） | jaguar | 上述 9 个子 config（收 dict 或实例；to_dict/from_dict round-trip 已验证） |
+
+- 验证规则（hidden%heads、beta_s>0、正值）随构造子迁入 config `__init__`。
+- `jaguar_config_from_cfg(cfg)`：YAML `models.*` → JaguarConfig（缺 key 用默认）；
+  planner/tta/representation namespace 不是 model config（维持 YAML 驱动）。
+  注意：`models.flow_policy.euler_steps` 属 planner namespace、**不**映射进 flow config。
+
+### 6.3 PreTrainedModel 惯例
+
+- 构造：`XxxModel(config: XxxConfig)`——config 第一位置参数；不再收散落 kwargs。
+- `_init_weights(module)`：自定义初始化（ada_ln zero-init、RoPE freq、lora_B zero-init 等）放这里。
+- `save_pretrained`/`from_pretrained` 继承可用（无需 Auto 注册）。
+- 自定义方法保留且签名不变：`rollout`、`ensemble_variance`、`sample`、`sample_goals`
+  （J/steps 改允许 None → fallback `config.J`/`config.steps`）、`fm_loss`、`d_loss/g_loss/auc`、
+  模块级损失函数（`multi_step_rollout_loss`、`isotropic_gaussian_loss`）。
+- forward 回传形状/键不变（§4 契约）；planner/training duck-typing 呼叫不受影响。
+- cond 宽度 rebuild 机制保留（flow/disc：config.cond_dim=None → canonical 宽度；
+  观察到不同宽度时 rebuild＋UserWarning——trainer 建 optimizer 前需 warm-up call 或 pin cond_dim）。
+
+### 6.4 Energy 例外
+
+`SpatialDecomposedEnergy` 无可学习参数＋numpy mirror 契约（§0.3 torch-tolerant）——
+**不**改 PreTrainedModel；维持 kwargs API（lam/mu/nu/dist）＋可选接受 config（duck-typed）。
+`JaguarEnergyConfig` 仅供复合 config 序列化。numpy mirror 函数
+（`spatial_energy_np`、`vjepa2ac_l1_energy_np`、`DIST_OPTIONS`）位置与行为不变。
+
+---
+
+## 7. HF Datasets 契約（W4 重構 — 2026-12-22 使用者指示）
+
+> 指示：所有 dataset 用 HuggingFace datasets format。依赖：`datasets>=3.0`＋`pillow>=10`。
+> 核心原则：**HF Dataset 是存储/交换层；wrapper 维持 numpy sample 契约**
+> （training/harness 消费者的 `__getitem__` 回传不变）。
+
+### 7.1 LocoMan（data/locoman_dataset.py）
+
+- Canonical Features（`locoman_features()`）：
+  - `image`: `Image()`（PIL 存储；wrapper `__getitem__` 转回 numpy uint8 (3,H,W)）
+  - `proprio`: dict of Sequences——joints_pos(29)/joints_vel(29)/base_pose(6)/com(3)
+  - `action`: Sequence(Sequence(Value("float32"), length=78), length=16)（binary-hand 模式 66）
+  - `language`/`task_id`/`scene_id`/`trajectory_id`: Value("string")
+  - `subgoal_annotations`: 可空标注栏位
+- `build_synthetic_locoman(...) -> datasets.Dataset`：确定性（SeedSequence）、标 MOCK。
+- `load_locoman(hub_id="Zhutengjie/LocoMan", config=None, root=None)`：
+  - **HF Hub 官方 repo 已查证存在**（2026-12-22：public、parquet、LeRobot v2.1 标签、
+    10M–100M rows；configs：`default`＝MuJoCo 4,549 eps/2.57M frames、
+    `isaacsim_left`＝Isaac Sim 500 eps；另有 121 任務 50Hz CSV raw trajectories）。
+  - LeRobot v2.1 欄位映射＝Risk R3 server 查证 TODO（observed columns 对账后填 mapping；
+    映射失败时 raise 并列出实际栏位——不猜）。
+- `LocoManDataset` class：wrapper（持 `datasets.Dataset`＋config）；`__getitem__` 回传
+  现有 numpy sample 契约（不变）；`.hf_dataset` property；`save_to_disk`/`load_from_disk`。
+- `LocoManCollator`/`LocoManTaskRegistry`/`TaskSpec` 不变。
+
+### 7.2 Human Video（data/human_video.py）
+
+- 同模式：clip 级 rows（video_id/timestamps/frames）；frames 存储格式以本机实测
+  `datasets` 5.x 支援为准（候选：Sequence(Image()) 或 nested uint8 Sequence＋shape 栏位）。
+- `latent_action_pseudo_labels` 接口不变（numpy in/out）。
+- real mode（视频解码）维持 server TODO；synthetic mode 建真 datasets.Dataset（MOCK）。
+
+### 7.3 Reference Bank（data/reference_bank.py）
+
+- `ReferenceRecord` dataclass 不变（内存列代表）。
+- 存储层改 HF：`save(path_dir)` → `datasets.Dataset.save_to_disk`；`load` → `load_from_disk`；
+  z 数组＝flattened Sequence(float32)＋shape 栏位。npz 格式退役（stage_s 输出同步更新）。
+- `build/split/qc_sample/references_for` 逻辑与签名不变（内部 numpy）。
+
+### 7.4 通用规则
+
+- 所有 synthetic 产出标 MOCK（datasets metadata 或 wrapper 属性）。
+- torch-free：datasets/pillow 不拉 torch；data/ 模块维持 §0.3 契约（本机可测）。
+- `jaguar/constants.py`＝SONIC_DIM/FINGER_DIM/ACTION_DIM/CHUNK/BINARY_* 唯一 source；
+  representation/encoders.py 与 datasets 皆 import/re-export 自彼。
