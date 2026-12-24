@@ -224,7 +224,7 @@
 - [x] **P11.2（E1a）** V-JEPA 2 真權重：HF `facebook/vjepa2-vitl-fpc64-256`（1.3GB）下載至 server `weights/`；`_load_official` transformers 接線（frame-first T=1 內部 tubelet repeat；encoder last_hidden_state=(B,256,1024)；ImageNet norm；bilinear resize 偏離如實記錄）；GPU1 probe PASS（**Risk R1 關閉**）；base.yaml resolution=256＋weights_path 键（提案 384/576 估計作廢）
 - [x] **P11.3（E1b）** LocoMan 真實資料：chunk-000 下載完成（3.7GB：1000 eps parquet＋mp4＋meta）；**Risk R3 全解碼＋adapter 落地**（R6 agent：real-mode 串流、G1 43-joint 組裝、av 解碼、cum_offsets 快速索引、synthetic 指紋 bit-exact、12 fixture tests）；parent 整合（mode-aware proprio dims g1→43/7、encoder GPU 化、decode-free 分組、--max-trajs）
 - [x] **P11.4（E2）** server mock smoke **9/9 OK**：stage_s（numpy→torch 修復後）/a/b/c/d-lgd/d-rag/e/v/eval（b/c 用 training.epochs=3；首輪 180s timeout 為過短非崩潰）
-- [~] **P11.5（E3）** GPU1 真實 pilot：**Stage S 真實完成**（20 eps→108 segments、encoder_mock=False、**VLM 命名 108/108 成功 0 失敗**、QC 表 20 條待人工 κ≥0.7 覆核）；**Stage C 真實完成**（741 steps/3 epochs/312s：total 10.97→8.53→8.29、pred 8.84→7.30、fm 0.255→0.046、feas 0.154→0.0085——全_components 下降；g1 dims 自動路由；best/last.pt 819MB）；門檻校準 → **R6 預注册鎖定**進行中（**R7 agent**：run_calibration.py 訊號分佈＋閾值提案——[proposed] 待人工審，不自動鎖定）
+- [~] **P11.5（E3）** GPU1 真實 pilot：**Stage S 真實完成**（20 eps→108 segments、encoder_mock=False、**VLM 命名 108/108 成功 0 失敗**、QC 表 20 條待人工 κ≥0.7 覆核）；**Stage C 真實完成**（741 steps/3 epochs/312s：total 10.97→8.53→8.29、pred 8.84→7.30、fm 0.255→0.046、feas 0.154→0.0085——全_components 下降；g1 dims 自動路由；best/last.pt 819MB）；門檻校準 → **R6 預注册鎖定**進行中（**R7 已落地**：eval/calibration.py＋run_calibration.py＋13 tests 全綠、本機 mock 跑通含 human-review checklist——server 實測待 push）
 - [ ] **P11.6（E4）** 評測：LocoMan harness 720 trials（真實 policy 組裝；real sim dynamics 視 Isaac Sim 搭建情況）
 
 ## 4. 執行順序與依賴圖

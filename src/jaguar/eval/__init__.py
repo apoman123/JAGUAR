@@ -1,8 +1,8 @@
 """Evaluation stack (proposal §8).
 
-SVP metrics (M1–M8), the Stage V validator, the LocoMan harness, and the
-baselines registry — all pure numpy / torch-tolerant. Integration-finalized
-exports (plan P7.5).
+SVP metrics (M1–M8), the Stage V validator, the LocoMan harness, the
+baselines registry, and the threshold-calibration tooling (R7/P11.5) — all
+pure numpy / torch-tolerant. Integration-finalized exports (plan P7.5/R7).
 """
 
 from jaguar.eval.stage_v import (
@@ -31,6 +31,16 @@ from jaguar.eval.locoman_harness import (
     format_leaderboard_row,
 )
 from jaguar.eval.baselines import BASELINES, score_drift_check, weighted_overall
+from jaguar.eval.calibration import (
+    FEAS_NAMES,
+    GATE_PLACEHOLDERS,
+    MOCK_LABEL,
+    PROPOSED_STATUS,
+    collect_signals,
+    load_j1_stack,
+    run_calibration,
+    summarize,
+)
 
 __all__ = [
     "PREREGISTERED",
@@ -55,4 +65,12 @@ __all__ = [
     "BASELINES",
     "score_drift_check",
     "weighted_overall",
+    "FEAS_NAMES",
+    "GATE_PLACEHOLDERS",
+    "MOCK_LABEL",
+    "PROPOSED_STATUS",
+    "collect_signals",
+    "load_j1_stack",
+    "run_calibration",
+    "summarize",
 ]
