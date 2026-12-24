@@ -911,6 +911,13 @@ class _RealEpisodeEntry:
     n_frames: int
     n_windows: int  # max(n_frames - CHUNK_H + 1, 0)（mirrors synthetic windowing）
     scene_id: str  # episodes.jsonl 欄位存在時用之；否則 episode-index proxy
+    # F1 episode-selection fields（2026-12-24）：task_index 经 episodes.jsonl
+    # tasks[] 語言字串反映射 tasks.jsonl（語言字串為可靠橋樑——task_id 的
+    # "taskN" 為 1-based、不直等於 task_index）；task_id/category 直接取自
+    # episodes.jsonl 欄位（None＝欄位缺席）。
+    task_index: Optional[int] = None
+    task_id: Optional[str] = None
+    category: Optional[str] = None
 
 
 @dataclass
@@ -1152,6 +1159,7 @@ def _discover_real_episodes(
     episode_paths: Sequence[Path],
     warn_sink: List[str],
     video_key: str,
+    tasks: Optional[Dict[int, str]] = None,
 ) -> List[_RealEpisodeEntry]:
     """Discovered episode parquets → sorted :class:`_RealEpisodeEntry` 串列。
 
@@ -1172,6 +1180,12 @@ def _discover_real_episodes(
         chunks_size = 1000
     video_pattern = str(info.get("video_path", _DEFAULT_VIDEO_PATH_PATTERN))
     ep_records = _parse_real_episodes_jsonl(root_path, warn_sink)
+    # F1：tasks[] 語言字串 → task_index 反映射（語言字串為可靠橋樑；
+    # 重複字串取第一个 index，documented）。
+    reverse_tasks: Dict[str, int] = {}
+    if tasks:
+        for _idx, _text in tasks.items():
+            reverse_tasks.setdefault(_text, _idx)
 
     entries: List[_RealEpisodeEntry] = []
     for path in sorted(episode_paths):
@@ -1231,6 +1245,26 @@ def _discover_real_episodes(
                 f"episode {episode_index:06d}: {length} frames < CHUNK_H {CHUNK_H} — "
                 "no full action windows (contributes 0 samples)",
             )
+        # F1：task 欄位解析（tasks[] → task_index 反映射；task_id/category
+        # 直取）。無法解析 → None（task_filter 時 filter 阶段 warn+排除；
+        # 不過滤路徑不受影響）。
+        task_index: Optional[int] = None
+        task_id_raw = record.get("task_id")
+        task_id = (
+            str(task_id_raw)
+            if isinstance(task_id_raw, str) and task_id_raw
+            else None
+        )
+        category_raw = record.get("category")
+        category = (
+            str(category_raw) if isinstance(category_raw, str) and category_raw else None
+        )
+        tasks_list = record.get("tasks")
+        if isinstance(tasks_list, list) and tasks_list:
+            for _t in tasks_list:
+                if isinstance(_t, str) and _t in reverse_tasks:
+                    task_index = reverse_tasks[_t]
+                    break
         entries.append(
             _RealEpisodeEntry(
                 episode_index=episode_index,
@@ -1240,10 +1274,105 @@ def _discover_real_episodes(
                 n_frames=length,
                 n_windows=n_windows,
                 scene_id=scene_id,
+                task_index=task_index,
+                task_id=task_id,
+                category=category,
             )
         )
     entries.sort(key=lambda e: e.episode_index)
     return entries
+
+
+def _filter_entries(
+    entries: List[_RealEpisodeEntry],
+    task_filter: Optional[Sequence[int]],
+    category_filter: Optional[Sequence[str]],
+    max_episodes_per_task: Optional[int],
+    warn_sink: List[str],
+) -> List[_RealEpisodeEntry]:
+    """F1 episode selection：task_filter／category_filter／per-task cap。
+
+    过滤顺序：task_filter → category_filter → max_episodes_per_task（cap 在
+    前兩層之後套用，按 task_index 分組、episode 序保留前 N 集；task_index
+    無法解析的集各自一組）。所有过滤計數寫入 warn_sink（誠實紀律）。
+
+    Args:
+        entries: discovered entries（已按 episode_index 排序）。
+        task_filter: 保留 ``task_index`` 在此集合的集（None/空 → 不按任務
+            过滤）；task_index None（無法解析）→ warn＋排除。
+        category_filter: 保留 ``category`` 在此集合的集（None/空 → 不过滤）；
+            category None → warn＋排除。
+        max_episodes_per_task: 每任務最多保留 N 集（episode 序）；None → 不_cap。
+
+    Returns:
+        过滤后的 list（**非空**；空結果 → ValueError，列出可用值）。
+
+    Raises:
+        ValueError: 過濾後為空集（fail-fast——不静默丢資料；訊息列出
+            可用的 task_index/category 供修正）。
+    """
+    if not entries:
+        return entries
+    if not task_filter and not category_filter and max_episodes_per_task is None:
+        return entries
+    kept = entries
+    if task_filter:
+        wanted = {int(t) for t in task_filter}
+        before = len(kept)
+        unresolved = sum(1 for e in kept if e.task_index is None)
+        if unresolved:
+            _warn_once(
+                warn_sink,
+                f"{unresolved} episode(s) have unresolved task_index — "
+                "excluded by task_filter (episodes.jsonl tasks[] missing?)",
+            )
+        kept = [
+            e for e in kept if e.task_index is not None and e.task_index in wanted
+        ]
+        _warn_once(
+            warn_sink,
+            f"task_filter {sorted(wanted)}: {before} → {len(kept)} episodes",
+        )
+    if category_filter:
+        wanted_c = {str(c) for c in category_filter}
+        before = len(kept)
+        no_category = sum(1 for e in kept if e.category is None)
+        if no_category:
+            _warn_once(
+                warn_sink,
+                f"{no_category} episode(s) have no category field — excluded "
+                "by category_filter",
+            )
+        kept = [
+            e for e in kept if e.category is not None and e.category in wanted_c
+        ]
+        _warn_once(
+            warn_sink,
+            f"category_filter {sorted(wanted_c)}: {before} → {len(kept)} episodes",
+        )
+    if max_episodes_per_task is not None:
+        cap = int(max_episodes_per_task)
+        counts: Dict[object, int] = {}
+        capped: List[_RealEpisodeEntry] = []
+        for e in kept:
+            key: object = e.task_index if e.task_index is not None else ("ep", e.episode_index)
+            counts[key] = counts.get(key, 0) + 1
+            if counts[key] <= cap:
+                capped.append(e)
+        _warn_once(
+            warn_sink,
+            f"max_episodes_per_task={cap}: {len(kept)} → {len(capped)} episodes",
+        )
+        kept = capped
+    if not kept:
+        avail_t = sorted({e.task_index for e in entries if e.task_index is not None})
+        avail_c = sorted({e.category for e in entries if e.category is not None})
+        raise ValueError(
+            f"episode filter selected 0 of {len(entries)} episodes — available "
+            f"task_index={avail_t[:40]}{'...' if len(avail_t) > 40 else ''} "
+            f"category={avail_c}"
+        )
+    return kept
 
 
 def _parquet_schema_names(parquet_file: Any) -> List[str]:
@@ -1729,6 +1858,9 @@ class LocoManDataset:
         max_samples: Optional[int] = None,
         image_height: int = DEFAULT_IMAGE_H,
         image_width: int = DEFAULT_IMAGE_W,
+        task_filter: Optional[Sequence[int]] = None,
+        category_filter: Optional[Sequence[str]] = None,
+        max_episodes_per_task: Optional[int] = None,
     ):
         if not isinstance(split, str) or not split:
             raise ValueError(f"split must be a non-empty string, got {split!r}")
@@ -1757,6 +1889,32 @@ class LocoManDataset:
         self.max_samples = max_samples
         self.image_height = int(image_height)
         self.image_width = int(image_width)
+        # F1 episode selection（real mode only——synthetic 無 episode 概念，
+        # 明確 raise 而非静默忽略；honesty §7.4）。
+        if (
+            task_filter is not None
+            or category_filter is not None
+            or max_episodes_per_task is not None
+        ):
+            if self.synthetic:
+                raise ValueError(
+                    "task_filter/category_filter/max_episodes_per_task require "
+                    "synthetic=False (real-mode episode selection, F1)"
+                )
+        self._task_filter: Optional[List[int]] = (
+            [int(t) for t in task_filter] if task_filter else None
+        )
+        self._category_filter: Optional[List[str]] = (
+            [str(c) for c in category_filter] if category_filter else None
+        )
+        if max_episodes_per_task is not None:
+            max_episodes_per_task = int(max_episodes_per_task)
+            if max_episodes_per_task < 1:
+                raise ValueError(
+                    f"max_episodes_per_task must be >= 1 or None, got "
+                    f"{max_episodes_per_task}"
+                )
+        self._max_episodes_per_task = max_episodes_per_task
         self.mock_label: Optional[str] = MOCK_LABEL if self.synthetic else None
         # Schema per mode（任務 item 4）：synthetic → canonical29（位元精確
         # 不变）；real → g1（VERIFIED 2026-12-24 isaacsim_left）。
@@ -1847,8 +2005,9 @@ class LocoManDataset:
         try:
             info = _parse_real_info(root_path)
             video_key = _resolve_video_key(info, warn_sink)
+            tasks = _parse_real_tasks(root_path, warn_sink)
             entries = _discover_real_episodes(
-                root_path, info, episode_paths, warn_sink, video_key
+                root_path, info, episode_paths, warn_sink, video_key, tasks
             )
             if not entries:
                 raise _RealUnusable(
@@ -1856,9 +2015,18 @@ class LocoManDataset:
                     f"{root_path / 'data'} (expected data/chunk-XXX/"
                     "episode_XXXXXX.parquet)"
                 )
-            tasks = _parse_real_tasks(root_path, warn_sink)
-            _validate_first_episode_columns(entries[0].parquet_path)
+            # F1：count 驗證用全量（info.json 描述全数据集）→ 再套 episode
+            # selection；schema drift fail-fast 驗證移到你實際使用的第一集
+            # （过滤後）——both guarantees preserved。
             _verify_real_counts(info, entries, warn_sink)
+            entries = _filter_entries(
+                entries,
+                task_filter=self._task_filter,
+                category_filter=self._category_filter,
+                max_episodes_per_task=self._max_episodes_per_task,
+                warn_sink=warn_sink,
+            )
+            _validate_first_episode_columns(entries[0].parquet_path)
             fps = _real_fps(info, warn_sink)
             dims = _resolve_video_dims(info, video_key)
         except _RealUnusable as exc:
@@ -2105,6 +2273,13 @@ class LocoManDataset:
             {
                 "n_samples": self._n_samples,
                 "n_episodes": len(state.entries),
+                # F1 episode-selection state（誠實回報：过滤參數＋選後集數；
+                # 过滤計數明細在 warnings）。
+                "episode_filter": {
+                    "task_filter": self._task_filter,
+                    "category_filter": self._category_filter,
+                    "max_episodes_per_task": self._max_episodes_per_task,
+                },
                 "total_frames": sum(e.n_frames for e in state.entries),
                 "fps": state.fps,
                 "video_key": state.video_key,

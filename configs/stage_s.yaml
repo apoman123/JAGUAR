@@ -4,6 +4,10 @@ stage: s
 data:
   synthetic: false
   root: null                   # LocoManBench LeRobot 目錄（含 meta/info.json）；Risk R3 欄位映射已查證（R6/W4）
+  # F1 episode selection（real mode only；synthetic 設定會 raise）：
+  task_filter: null            # comma-separated task_index（tasks.jsonl），如 "0,1,5"；null → 全任務
+  category_filter: null        # comma-separated category（episodes.jsonl "category" 欄位），如 "Upper-Body-Manipulation,Postural-Control"；null → 不按類別过滤
+  max_episodes_per_task: null  # 每任務 episode 上限（RAM-aware：z_streams ~1.05MB/frame fp32 全量驻留；10/task ≈ 144GB @ 350 eps）；null → 不 cap
 
 representation:
   mock: false                  # 切分/建库需要真实 encoder；烟模式设 true（标 MOCK）

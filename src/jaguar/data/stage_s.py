@@ -38,6 +38,36 @@ def _to_numpy(z: Any) -> np.ndarray:
     return np.asarray(z, dtype=np.float64)
 
 
+def _csv_int_list(value):
+    """Comma-separated int string → list[int]; None/empty/"null" → None (F1)."""
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not text or text.lower() in ("none", "null"):
+        return None
+    return [int(part) for part in text.split(",") if part.strip()]
+
+
+def _csv_str_list(value):
+    """Comma-separated string → list[str]; None/empty/"null" → None (F1)."""
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not text or text.lower() in ("none", "null"):
+        return None
+    return [part.strip() for part in text.split(",") if part.strip()]
+
+
+def _optional_int(value):
+    """None/empty/"null" → None; else int(value) (F1)."""
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not text or text.lower() in ("none", "null"):
+        return None
+    return int(text)
+
+
 def build_reference_bank_from_dataset(
     cfg: Any,
     encoder: Optional[Any] = None,
@@ -79,6 +109,15 @@ def build_reference_bank_from_dataset(
             registry=LocoManTaskRegistry(),
             synthetic=bool(cfg.get("data.synthetic", False)),
             locoman_binary_hand=bool(cfg.get("data.locoman_binary_hand", False)),
+            # F1 episode selection（36-task 子集／分層抽樣／每任務上限；
+            # None → 全量）。RAM-aware cap：z_streams 全量驻留内存
+            # （~1.05MB/frame fp32），全量 1000 eps ≈ 410GB——pilot 用
+            # max_episodes_per_task 控制（streaming 重构為後續項）。
+            task_filter=_csv_int_list(cfg.get("data.task_filter")),
+            category_filter=_csv_str_list(cfg.get("data.category_filter")),
+            max_episodes_per_task=_optional_int(
+                cfg.get("data.max_episodes_per_task")
+            ),
         )
     if encoder is None:
         from jaguar.representation import VJEPAEncoder

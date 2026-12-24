@@ -756,6 +756,8 @@ def _build_lerobot_fixture(
     total_episodes_override: int | None = None,
     drop_codebase_version: bool = False,
     scene_ep0: str | None = "scene_kitchen",
+    categories: list | None = None,
+    drop_episode_tasks: bool = False,
 ) -> Path:
     """Build a tiny deterministic LeRobot v2.1-style fixture dir (av required).
 
@@ -816,6 +818,10 @@ def _build_lerobot_fixture(
                 "tasks": [task_texts[ep % n_tasks]],
                 "length": n_frames,
             }
+            if drop_episode_tasks:
+                rec.pop("tasks")
+            if categories is not None and ep < len(categories):
+                rec["category"] = str(categories[ep])
             if ep == 0 and scene_ep0 is not None:
                 rec["scene_id"] = scene_ep0
             fh.write(json.dumps(rec) + "\n")
@@ -1185,3 +1191,71 @@ def test_load_locoman_real_root_tabular(tmp_path):
     row = ds[0]
     assert len(row["observation.state"]) == G1_STATE_DIM
     assert len(row["action.motion_token"]) == SONIC_DIM
+
+
+# -- F1 episode selection (task_filter/category_filter/max_episodes_per_task) --
+
+
+def test_task_filter_selects_subset(tmp_path):
+    """task_filter=[0] → 只留 ep0/ep3（6 eps × 3 tasks → ep%3==0）。"""
+    root = _build_lerobot_fixture(tmp_path / "f1a", n_episodes=6, n_tasks=3)
+    ds = LocoManDataset(root=str(root), synthetic=False, task_filter=[0])
+    summary = ds.summary()
+    assert summary["n_episodes"] == 2  # ep0, ep3
+    # 每集 20 frames − CHUNK_H 16 + 1 = 5 windows
+    assert summary["n_samples"] == 10
+    assert summary["episode_filter"]["task_filter"] == [0]
+
+
+def test_category_filter_selects_subset(tmp_path):
+    """category_filter 只留匹配類別（fixture 写 category 欄位）。"""
+    cats = ["a", "b", "a", "b", "a", "b"]
+    root = _build_lerobot_fixture(
+        tmp_path / "f1b", n_episodes=6, n_tasks=3, categories=cats
+    )
+    ds = LocoManDataset(root=str(root), synthetic=False, category_filter=["a"])
+    assert ds.summary()["n_episodes"] == 3  # ep0/2/4
+
+
+def test_max_episodes_per_task_caps(tmp_path):
+    """6 eps × 3 tasks（每任務 2 集）＋cap=1 → 3 eps。"""
+    root = _build_lerobot_fixture(tmp_path / "f1c", n_episodes=6, n_tasks=3)
+    ds = LocoManDataset(root=str(root), synthetic=False, max_episodes_per_task=1)
+    summary = ds.summary()
+    assert summary["n_episodes"] == 3
+    assert summary["episode_filter"]["max_episodes_per_task"] == 1
+
+
+def test_filter_empty_raises(tmp_path):
+    """過濾無命中 → ValueError（fail-fast、列出可用值）。"""
+    root = _build_lerobot_fixture(tmp_path / "f1d", n_episodes=3, n_tasks=3)
+    with pytest.raises(ValueError, match="selected 0"):
+        LocoManDataset(root=str(root), synthetic=False, task_filter=[99])
+
+
+def test_filters_reject_synthetic():
+    """synthetic=True＋filter → ValueError（明確而非静默忽略）。"""
+    with pytest.raises(ValueError, match="synthetic=False"):
+        LocoManDataset(synthetic=True, task_filter=[0])
+
+
+def test_no_filter_backward_compatible(tmp_path):
+    """無過濾 → 全 episodes（F1 不改变默认行为）。"""
+    root = _build_lerobot_fixture(tmp_path / "f1e", n_episodes=4, n_tasks=2)
+    ds = LocoManDataset(root=str(root), synthetic=False)
+    summary = ds.summary()
+    assert summary["n_episodes"] == 4
+    assert summary["episode_filter"] == {
+        "task_filter": None,
+        "category_filter": None,
+        "max_episodes_per_task": None,
+    }
+
+
+def test_drop_episode_tasks_unresolvable_raises(tmp_path):
+    """episodes.jsonl tasks[] 缺席 → task_index 無法解析 → task_filter fail-fast。"""
+    root = _build_lerobot_fixture(
+        tmp_path / "f1f", n_episodes=3, n_tasks=3, drop_episode_tasks=True
+    )
+    with pytest.raises(ValueError, match="selected 0"):
+        LocoManDataset(root=str(root), synthetic=False, task_filter=[0])
