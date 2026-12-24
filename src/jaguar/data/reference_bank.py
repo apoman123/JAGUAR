@@ -104,6 +104,7 @@ class ReferenceBank:
         segments: Dict[str, Sequence[Tuple[int, int]]],
         metas: Dict[str, dict],
         vlm_namer: Optional[VlmNamer] = None,
+        named_texts: Optional[Dict[Tuple[str, int, int], str]] = None,
     ) -> "ReferenceBank":
         """Build the bank from encoded trajectory latents plus segmentation.
 
@@ -115,6 +116,10 @@ class ReferenceBank:
             vlm_namer: Optional ``(segment_latents, instruction) -> text``;
                 ``None`` falls back to a deterministic template
                 (``"subtask {i+1}: {instruction}"``) for smoke tests.
+            named_texts: Optional pre-computed ``{(traj_id, start, end): text}``
+                (stage_s VLM keyframe naming, E3) — takes precedence over the
+                ``vlm_namer`` hook; segments missing from it fall back to the
+                hook/template.
 
         Returns:
             Populated :class:`ReferenceBank`.
@@ -131,7 +136,9 @@ class ReferenceBank:
             instruction = meta.get("instruction", "")
             T = z.shape[0]
             for i, (s, e) in enumerate(segs):
-                if vlm_namer is None:
+                if named_texts is not None and (traj_id, s, e) in named_texts:
+                    text = named_texts[(traj_id, s, e)]  # stage_s VLM naming (E3)
+                elif vlm_namer is None:
                     text = (
                         f"subtask {i + 1}: {instruction}"
                         if instruction

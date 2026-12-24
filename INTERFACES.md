@@ -512,7 +512,16 @@ src/jaguar/
 - `ReferenceRecord` dataclass 不变（内存列代表）。
 - 存储层改 HF：`save(path_dir)` → `datasets.Dataset.save_to_disk`；`load` → `load_from_disk`；
   z 数组＝flattened Sequence(float32)＋shape 栏位。npz 格式退役（stage_s 输出同步更新）。
-- `build/split/qc_sample/references_for` 逻辑与签名不变（内部 numpy）。
+- `build/split/qc_sample/references_for` 邏輯與簽名不變（內部 numpy）。
+- **Sub-task naming（E3，2026-12-24）**：`stage_s.vlm_namer.*`
+  （endpoint/model/temperature/max_tokens/timeout_s/retries/reasoning_effort/
+  api_key_env）→ `OpenAICompatibleVlmNamer`（OpenAI-compatible
+  `/chat/completions`；segment 關鍵幀→PNG data-URI；temperature 0＋
+  reasoning_effort=none——user-hosted Qwen4 endpoint 實測 accepted）。
+  endpoint 未配置 → 模板 fallback；呼叫失敗 → 模板＋summary 計數
+  （`vlm_naming.enabled/named/failed`，誠實紀律 §7.4）。`ReferenceBank.build`
+  新增 `named_texts={(traj_id,start,end): text}` 參數（優先於 vlm_namer
+  hook；legacy 2-arg hook 向後兼容）。public repo 不 committing 內網 endpoint。
 
 ### 7.4 通用规则
 

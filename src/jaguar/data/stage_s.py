@@ -55,7 +55,10 @@ def build_reference_bank_from_dataset(
             from config when ``None`` (torch required for the real/mock
             V-JEPA wrapper).
         vlm_namer: ``(segment_latents, instruction) -> subtask text``;
-            ``None`` → deterministic template fallback (smoke mode).
+            ``None`` → built from ``stage_s.vlm_namer.*`` (endpoint
+            configured?); no endpoint → deterministic template fallback.
+            Legacy 2-arg hooks keep working; namers with ``name_segment``
+            get keyframe naming (E3).
         dataset: Pre-built :class:`LocoManDataset`; built from config when
             ``None``.
         max_trajs: Cap on trajectories processed (None = all).
@@ -64,7 +67,7 @@ def build_reference_bank_from_dataset(
     Returns:
         Dict with ``bank``, ``train``, ``heldout`` (ReferenceBanks), ``qc``
         (list of QC sheet entries), ``n_trajectories``, ``n_segments``,
-        ``encoder_mock``.
+        ``encoder_mock``, ``vlm_naming`` (enabled/named/failed counts).
     """
     from jaguar.data.locoman_dataset import LocoManDataset, LocoManTaskRegistry
     from jaguar.data.reference_bank import ReferenceBank
@@ -88,6 +91,13 @@ def build_reference_bank_from_dataset(
             mock=bool(cfg.get("representation.mock", False)),
             seed=int(cfg.get("representation.seed", 0)),
         )
+
+    # Sub-task naming (E3): endpoint configured → OpenAI-compatible VLM
+    # namer (stage_s.vlm_namer.*); not configured → None → template fallback.
+    if vlm_namer is None:
+        from jaguar.data.vlm_namer import build_vlm_namer_from_cfg
+
+        vlm_namer = build_vlm_namer_from_cfg(cfg)
 
     # Group sample indices by trajectory (first-appearance order).
     # Fast path: trajectory_index_groups() is decode-free (real-mode
@@ -117,6 +127,12 @@ def build_reference_bank_from_dataset(
     z_streams: dict[str, np.ndarray] = {}
     segments: dict[str, list[tuple[int, int]]] = {}
     metas: dict[str, dict] = {}
+    # named_texts: VLM keyframe naming results (E3); ReferenceBank consumes.
+    # Legacy 2-arg hooks (no name_segment) keep flowing through build()'s
+    # vlm_namer parameter untouched.
+    _frame_namer = vlm_namer if hasattr(vlm_namer, "name_segment") else None
+    named_texts: dict[tuple[str, int, int], str] = {}
+    vlm_stats = {"enabled": _frame_namer is not None, "named": 0, "failed": 0}
     #  lazily import torch: the module stays torch-free at import time
     #  (INTERFACES §0.3); the encode path needs torch for real/mock V-JEPA
     #  wrappers, duck-typed numpy encoders still work when torch is absent.
@@ -159,8 +175,35 @@ def build_reference_bank_from_dataset(
         z_streams[tid] = z
         segs = segment_trajectories(z, **seg_kwargs)
         segments[tid] = [(s.start, s.end) for s in segs]
+        # VLM naming (E3): 3 keyframes per segment (start/middle/end);
+        # failure → template fallback + count (honest — summary/QC guard).
+        if _frame_namer is not None:
+            instruction = metas[tid]["instruction"]
+            for i, (s, e) in enumerate(segments[tid]):
+                kf = sorted(
+                    {
+                        max(s, 0),
+                        (s + e) // 2,
+                        min(max(e - 1, s), frames.shape[0] - 1),
+                    }
+                )
+                try:
+                    text = _frame_namer.name_segment(
+                        [frames[j] for j in kf],
+                        instruction=instruction,
+                        trajectory_id=tid,
+                        start=s,
+                        end=e,
+                        segment_index=i,
+                    )
+                    named_texts[(tid, s, e)] = text
+                    vlm_stats["named"] += 1
+                except Exception:  # noqa: BLE001 — naming failure degrades to template, counted
+                    vlm_stats["failed"] += 1
 
-    bank = ReferenceBank.build(z_streams, segments, metas, vlm_namer=vlm_namer)
+    bank = ReferenceBank.build(
+        z_streams, segments, metas, vlm_namer=vlm_namer, named_texts=named_texts
+    )
     stratify = tuple(cfg.get("reference_bank.stratify", ["task_id"]))
     train_bank, heldout_bank = bank.held_out_split(
         frac=float(cfg.get("reference_bank.held_out_frac", 0.1)),
@@ -179,6 +222,7 @@ def build_reference_bank_from_dataset(
         "n_trajectories": len(z_streams),
         "n_segments": len(bank),
         "encoder_mock": bool(getattr(encoder, "is_mock", False)),
+        "vlm_naming": vlm_stats,
     }
 
 
@@ -219,6 +263,8 @@ def save_stage_s_outputs(result: dict, out_dir: str | Path) -> dict:
         "qc_protocol": "2 annotators; boundary P/R + text correctness; kappa >= 0.7",
         "storage": "huggingface datasets (save_to_disk; npz retired, W4/P10.6)",
     }
+    if "vlm_naming" in result:
+        summary["vlm_naming"] = result["vlm_naming"]
     if result["encoder_mock"]:
         summary["label"] = MOCK_LABEL
     with open(paths["summary"], "w", encoding="utf-8") as fh:
