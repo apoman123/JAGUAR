@@ -72,8 +72,9 @@ def base_parser(
     parser.add_argument("--ddp", action="store_true", help="launch torch DDP")
     parser.add_argument("--seed", type=int, default=None, help="override seed")
     parser.add_argument(
-        "--set", nargs="*", default=[], metavar="KEY=VALUE",
-        help="override dotted config keys, e.g. --set training.lr=3e-4",
+        "--set", action="append", nargs="*", default=[], metavar="KEY=VALUE",
+        help="override dotted config keys (repeatable; multiple values per "
+             "flag also accepted), e.g. --set training.lr=3e-4",
     )
     return parser
 
@@ -107,11 +108,15 @@ def finalize_cfg(args: argparse.Namespace) -> Any:
     if getattr(args, "seed", None) is not None:
         cfg.set("seed", args.seed)
         cfg.set("training.seed", args.seed)
-    for kv in args.set or []:
-        key, sep, value = kv.partition("=")
-        if not sep:
-            raise SystemExit(f"--set expects KEY=VALUE, got {kv!r}")
-        cfg.set(key.strip(), _parse_value(value.strip()))
+    # action="append" + nargs="*": 每次出現產生一個 list——flatten 讓
+    # 重複的 --set 旗標累積而非互相覆蓋（pilot 教訓：6 個 --set 只剩最後一個）。
+    for group in args.set or []:
+        items = group if isinstance(group, (list, tuple)) else [group]
+        for kv in items:
+            key, sep, value = kv.partition("=")
+            if not sep:
+                raise SystemExit(f"--set expects KEY=VALUE, got {kv!r}")
+            cfg.set(key.strip(), _parse_value(value.strip()))
 
     seed = cfg.get("seed", cfg.get("training.seed", 0)) or 0
     set_seed(int(seed))
