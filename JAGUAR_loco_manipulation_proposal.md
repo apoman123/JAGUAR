@@ -1,7 +1,9 @@
 # JAGUAR：JEPA-Augmented Goal-conditioned Unified Action Reasoning
 ## 人形機器人 Loco-Manipulation 三層式潛在規劃架構 —— 研究提案
 
-版本：v0.14｜日期：2026-12-22｜基礎：`humanoid_loco_manipulation_survey_2026.html`（同日整理）｜產物路徑：~/JAGUAR/
+版本：v0.15｜日期：2026-12-24｜基礎：`humanoid_loco_manipulation_survey_2026.html`（同日整理）｜產物路徑：~/JAGUAR/
+
+**v0.15 更新日誌**（提案人指令 2026-12-24：「我剛剛跟你說的問題都是我們要做實驗驗證有沒有用，我希望要做到以上我剛剛說的能力」）：三个研究方向从文獻調研判定升级為**預注册实验的能力目標**——新增 **§8.15 研究問題與預注册實驗：三个能力目標**：RQ1 JEPA scaling law（latents 快取＋predictor 10M–500M 主軸网格＋power-law 拟合與外推驗證、檢驗 LeVJEPA 係數迁移、~400–700 GPU-hours）；RQ2 視覺/語言/動作同一 latent space 相互促進（A15 λ_txt×action-conditioning 因子消融＋護欄套件＋交互項超加性判据、填補 L4「統一連續 latent＋JEPA 式 joint objective」空白）；RQ3 zero-shot language→action（36-train/85 held-out L0–L5 分层協議＋LGF 三臂＋SVP-as-filter＋gate 校准曲線、L3 composition >20% real＝領域貢獻目標）。證據基礎：outputs/research_directions_integration_2026-12.md＋三份調研報告（deleg_304bf059；關鍵論文 2612.06223/2608.10780 已 parent 複核）；所有數字錨定證據、[uncertain]/[極新] 標注、負結果路徑預寫。交叉更新：§0 能力目標段、§8.7 A15 行（A1–A15）、§8.9 矩陣 RQ 三行、§8.11 預注册範圍、§10 風險行、§11 時程、§12 貢獻第 7 條、§13 追溯、§14 参考文献。對應 IMPLEMENTATION_PLAN Phase 12（P12.1–P12.9）。
 
 **v0.14 更新日誌**（提案人提問「我們一定要候選動作嗎？GR00T N1.7 的 System 1 看起來是直接推論未來 action trajectories」）：查證確認 GR00T N1（N1.7 沿用同機制）S1 = DiT＋flow matching、K=4 Euler 步直接推論 H=16 chunk（63.9ms/chunk@L40）、無候選池無驗證無搜尋——提案人讀法正確。v0.13 的 always-on generate-and-test 有兩個真實問題：(a) 每個週期 32 候選 rollout 對簡單階段是算力浪費；(b) 與雙过程理論「System 1 預設快而儉」矛盾。故 §4.4 改為**自適應雙速規劃器**：預設快路徑＝flow 頭直接推論＋單一 latent 後果速查（~40–60ms，貼近 GR00T 量級）；升速路徑＝候選搜尋＋CEM（風險/能量/包絡/contact-rich 四類訊號觸發，<100ms）。「透過 latents 看後果」Requirement 兩條路徑都保留。§4.9 延遲表、§5.4 數學（自適應 gate＋期望复杂度 ~1/5）、三速表、A2（改四臂）、H4、W2、§9 N2 重定位（signal-gated 自适应算力分配）、v0.13 框修訂註同步更新。
 
@@ -42,6 +44,8 @@
 - **System 0（脊髓層，50 Hz+）**：直接採用已開源的 **GEAR-SONIC** 全身控制器（NVIDIA，2026-02 release checkpoints），但新增**雙向可行性接口**——控制器把平衡邊際、工作空間包絡、追蹤誤差往上回報，成為 System 1 預測器的上下文與 System 2 目標驗證的依據。
 
 **評估承諾（v0.2 新增）**：全部模擬比較在 **LocoMan 統一基準**（同数据集、同協議、同初始場景、720 trials/方法）上進行，直接对标已公開的 SOTA 分數（現記分線：WB-WAM 62.95%）；所有方法以等数据（Track A）與 declared 預訓練（Track B）雙軌比較；12 组 pre-registered ablation 逐項驗證每個 design choice。
+
+**能力目標（v0.15 新增，提案人指令 2026-12-24）**：三个研究方向定為**預注册实验的能力目標**——RQ1 JEPA scaling law 行不行（刻面化：power-law 成立／係數可迁移／閉環传导）、RQ2 視覺/語言/動作同一 latent space 相互促進（交互項超加性判据）、RQ3 通過語言理解從未訓練過的任務並在物理世界完成（L0–L5 分层、L3 composition >20% real＝領域貢獻門檻）——各有預注册判据與預寫負結果路徑（§8.15）。
 
 命名由來：Jaguar（美洲豹）＝敏捷、全身協調、爆發性移動中精確出擊，貼合 loco-manipulation 的本質。
 
@@ -755,7 +759,7 @@ $$\Phi(\hat{a}_k,m_k)=\mathrm{hinge}(\delta_{\min}-\mathrm{margin})+\mathrm{hing
 - **可比套件 B**：GR00T 2 Lightning 任務（爆米花奉客、清桌面、清潑灑）——厂商数字对比（条件性，见 §8.4）。
 - **新增任务 T7：干擾恢復 loco-manipulation**（操作中被人为推挤）——无現成基准，我们的评测贡献；协议：标准化推力 Profile + ≥30 trials。
 
-#### 8.7 Ablation 研究計畫（A1–A13，每條含假設/协议/预期）
+#### 8.7 Ablation 研究計畫（A1–A15，每條含假設/协议/预期）
 
 > 协议通用：在 LocoMan-Base harness（或对应类别子集，≥100 trials）上跑；报告 CI；假設先注册。每条 ablation 对应一个 design choice / novelty，形成「设计→证据」闭环。
 
@@ -769,12 +773,13 @@ $$\Phi(\hat{a}_k,m_k)=\mathrm{hinge}(\delta_{\min}-\mathrm{margin})+\mathrm{hing
 | **A6** | J0 雙向接口开/關 | N5/G5 / §5.8 | Postural（25）+ Whole-Body Coord（15）平衡違規次数下降 ≥30% | 违规不降则接口信息量不足，需重训可行性头 |
 | **A7** | 相机配置：左头单视（基准协议）vs 头部+双腕多视 | §4.1、V-JEPA 2-AC 相机敏感性 | 多视在遮挡类任务（Bimanual）+3–5pt | 单视即够则简化 onboard 算力 |
 | **A8** | Stage B latent action 預訓練（Human-1M-100K）开/關 | G6 / §7 | Upper-Body Manipulation + Bimanual 增益（VLA 基線在 Bimanual 均仅 42.61，是公共弱項） | 无增益则 Stage B 预算转投 Stage C |
-| **A9** | Predictor 规模 ViT-B/L/G（RoboJEPA 式规模化，人形 loco-manipulation 版） | RoboJEPA 继承 / §5.9 P4 | 模擬增益平緩、真機增益明显（JEPA-WM 研究结论的再验证） | 若模擬也增益，规模决策重估 |
+| **A9** | Predictor 规模 ViT-B/L/G（RoboJEPA 式规模化，人形 loco-manipulation 版） | RoboJEPA 继承 / §5.9 P4 | 模擬增益平緩、真機增益明显（JEPA-WM 研究结论的再验证） | 若模擬也增益，规模决策重估；RQ1（v0.15）为其 power-law 拟合 law 版本（§8.15.1） |
 | **A10** | 資料預算：25%/50%/100% LocoMan 訓練集 | §7 資料效率 | 数据效率曲線優於 WB-WAM 报告的效率曲线（其项目頁有 data efficiency 研究） | 曲線交叉点即我们的資料效率主张边界 |
 | **A11** | Chunk horizon H∈{0.8s,1.6s,2.4s} × 重規劃率 f∈{5,10,20}Hz | §4.9、P4 | 存在 (H,f) 组合在 <100ms 预算内达成功率平台期 | 参考點：GR00T 2 Turbo ~1Hz 規劃 1.6s chunks |
 | **A12** | J2 组件：Verify–Repair 开/關；進度監控 vs VLM 週期判別 | N1/N7 / §5.7 | VR 提升 Long-Horizon（13 任務）≥5pt；進度監控在等成功率下降延遲 | Long-Horizon 无增益则检查 LGF 质量而非 VR 迴路 |
 | **A13**（v0.5 新增） | 目標鏈長度 scaling：sub-task 數 N∈{2,4,6,8}（用 LocoMan Long-Horizon 子目標組合合成），對照「單一長目標＋同一規劃器」版本 | N1/J2 壓力测试 / §5.7 | 成功率×N 衰減曲線平緩；J2 目標鏈显著優於單一長目標版 | 衰減快於對照版 → J2 價值限於短鏈，誠實标注適用边界 |
 | **A14**（v0.8 新增） | **SVP-as-filter ablation**：(a) 全執行 LGF 目標 vs (b) 只執行通過 SVP online 過濾（M1 manifold＋M6 多樣性＋M7 條件敏感）的目標，失敗者触發修復/fallback | N1/SVP 有效性 / §8.13 | (b) 成功率 ≥ (a)，且 (b) 的 invalid-goal 執行次數显著更少 | (b) 不優於 (a) → SVP 降级为 diagnostic tool（誠實报告） |
+| **A15**（v0.15 新增） | **多模態因子消融（RQ2/§8.15.2）**：F1 文字監督 λ_txt∈{0,0.1,0.3,1.0} × F2 action conditioning on/off（8 cells）＋F2b predictor 含/不含文字（嵌套子集）；臂 A0–A8 對映見 §8.15.2 | RQ2/MP1–MP3、L4 空白地帶 | 文字監督與動作條件化各自正向（MP1/MP2 Δ>0）；交互項 I 超加性（相互促進成立） | I 95% CI 不跨 0 且 >0【目標】；護欄過線（D-AUC≤0.65／污染檢查／語言侵蝕 probes）；I CI 跨 0 → 降級「無干擾/單向受益」；F2b 差 → 复现污染、强化 LGF/RAG-2 設計 |
 
 #### 8.8 可除錯性與解釋协议（H1 的可验证主张）
 
@@ -790,9 +795,12 @@ RSS 2026 CFP 明文要求主論文「self-contained，含 expert 验证 central 
 | **H2 latent 目標可合成且可達** | 假設 | **Stage V gate G1/G2（§8.14，第一實驗階段、Hard gate）**＋**LGD/RAG 訓練（§7.1–7.2）＋V.1b R1–R3**＋A5（oracle/LGF/像素生成/檢索四方对比）＋A13＋SVP M1–M8（§8.13）＋A14 | Stage V 全门槛（§8.14，【目標】值 pilot 校准后锁定）；**R1 ≥70%／R2 ≥50%／R3 ≥80%／R4 D-AUC ≤0.65【目標】**；LGF 在已见类别距 oracle ≤5pt；M3 GFS-reach ≥ 真實 demo 终態 baseline；M5 AUC ≥0.9；A14 (b)≥(a) | G1/G2 失败→§8.14 决策树（Pivot 检索/像素 goal、主线 N1 暂停）；混合兜底权重上调；若 M3 显示 LGF GFS < 像素生成目標 → N1 主张证伪（预注册） |
 | **H3 身体反馈进规划迴路** | 假設 | A6（接口开關）＋A11（重規劃率×horizon） | 平衡違規 −30%；Postural/Whole-Body 类 ≥+5pt | N5 降级为「诊断工具」；H3 转为探索性发现报告 |
 | **H4 規劃可攤銷** | 假設 | A2（纯 CEM/纯攤銷/always-on generate-and-test/自適應雙速四臂） | 自適應點在帕累托前沿上（延遲≈直接推論、成功率≈generate-and-test） | 退回纯 CEM（接受成本）或纯攤銷（放弃驗證主张）或 always-on generate-and-test（接受延遲） |
-| **N1–N8** | Novelty | A1–A13＋Stage E 真機对比（对应见 §9 表「验证」列） | 各条预注册判据（§8.7） | §9 表每条已写降级路徑 |
+| **N1–N8** | Novelty | A1–A15＋Stage E 真機对比（对应见 §9 表「验证」列） | 各条预注册判据（§8.7） | §9 表每条已写降级路徑 |
 | **系统目标**：LocoMan Overall ≥68% 等 | 目标 | §8.1–8.2 协议（720 trials、双 split） | §8.2 类别目标 | 按负结果如实报告（§12.5）；贡献转向「recipe＋数据集＋ablation 证据」 |
 | **路线对比主张**：latent ≥ 视频 WAM（同预算） | 比较主张 | A1/A2＋同 harness 重跑（WB-WAM 等）＋§8.8 | 同 harness 下 Overall 不劣于 WB-WAM 且延遲/算力优 | 改写为「特定预算下的互补结论」（诚实负结果） |
+| **RQ1 JEPA scaling laws（機器人域）**（v0.15 新增） | 能力目標（預注册，§8.15.1） | latents 快取＋predictor 10M–500M 主軸网格＋encoder/K/資料/ensemble 軸；fit 照 2411.04434/2612.06223 | power-law R²【目標：pilot 後鎖定】＋外推验证落區間；N*/T* vs LeVJEPA 0.699/0.342 | law 不成立/係數不迁移/SR 脱钩 → 邊界負結果（填補 [gap]：JEPA 機器人失敗案例系統研究無公開論文） |
+| **RQ2 多模態相互促進（L4 空白）**（v0.15 新增） | 能力目標（預注册，§8.15.2） | A15 因子消融（λ_txt×action conditioning＋F2b）＋護欄套件 | 交互項 I（DiD）95% CI 不跨 0 且 >0【目標】；MP1/MP2 Δ>0；護欄過線 | I CI 跨 0 → 「無干擾/單向受益」；F2b 差 → 复现污染、强化文字放 LGF/RAG-2 設計 |
+| **RQ3 zero-shot language→action（人形 composition）**（v0.15 新增） | 能力目標（預注册，§8.15.3） | 36-train/85 held-out L0–L5 分层＋LGF 三臂＋SVP-as-filter（A14）＋gate 校准曲線＋Track A 同 split 基線 | L3 composition >20% real【目標】；主臂≥fallback【目標】；A14 (b)≥(a)【目標】 | L3–L5 全崩 → 能力邊界負結果＋根因歸因；检索臂胜 → N1 降級 |
 
 使用纪律：(i) 实验开始前，假設＋判据写入 repo README（commit timestamp 存证）；(ii) 论文章节开头句引用矩阵行号；(iii)  exploratory 与 confirmatory 实验明确区分（§8.12 多重比较条款）。
 
@@ -802,11 +810,11 @@ RSS 2026 CFP 明文要求主論文「self-contained，含 expert 验证 central 
 
 | 前人工作 | 他们的实验怎么做（具体） | 我们采用 |
 |---|---|---|
-| **LocoMan**（2612.01678） | 121 任務/六类；每任務 20 个固定初始场景 = 每方法 **720 trials**；自动计分，Long-Horizon 给子目標比例 partial credit；四条评测轴（能力/高低层整合/sim-to-real/unseen-task）；双 leaderboard（Base 已发布、All coming soon）；支援 replay；384 个 3DGS 场景池保证方法间视觉可比 | 全 harness 採用；A1–A13 全部在此协议；T7 干扰任务仿其「标准化 Profile＋固定 trial 数」格式 |
+| **LocoMan**（2612.01678） | 121 任務/六类；每任務 20 个固定初始场景 = 每方法 **720 trials**；自动计分，Long-Horizon 给子目標比例 partial credit；四条评测轴（能力/高低层整合/sim-to-real/unseen-task）；双 leaderboard（Base 已发布、All coming soon）；支援 replay；384 个 3DGS 场景池保证方法间视觉可比 | 全 harness 採用；A1–A15 全部在此协议；T7 干扰任务仿其「标准化 Profile＋固定 trial 数」格式 |
 | **SONIC**（2511.07820） | 三轴 scaling 各自独立曲线（参数 1.2M→42M、幀数 4M→100M、算力 2K→21K GPU-hours）；baseline 在 MuJoCo **同协议重测**并明示跨数据集比较非严格公平；双指标（成功率＋MPJPE-L，另 E_acc/E_vel）；三个测试集（test-content 6,998 clips OOD／test-repetition／PHUMA 68k 跨管线）；失败判据量化（root 或 EE 高度偏差 >0.25m、或 root 朝向 >1 rad）；真機 123 条动作序列；任务表 10–20 trials 严格二值；对照 specialist baseline（OpenHomie：98.5% vs 43.0% survival）；6 个 evaluation checkpoints 报 ±1 std | A9 scaling 曲线采三轴格式；双指标扩展为「成功率＋平衡違規次数」；真機 ≥20 trials 严格二值；失败判据量化写入协议；多 checkpoint ±std |
 | **V-JEPA 2-AC**（2506.09985） | 每任务 10 trials＋permutations（物体位置/起始姿势）；**两个独立实验室**；对比 Octo 与 Cosmos；blocking/non-blocking 双模式取 best-of-two 并如实标注；规划成本对比（16s/动作 vs Cosmos 4min，单张 RTX 4090）；能量 landscape 可视化（平滑局部凸作为证据）；sub-goal 切换协议（4/10/4 步）；相机位置敏感性定量分析（附录）；明确 limitations 节 | permutation trials＋多环境；能量 landscape 图为标准除錯产物；A7 承接相机敏感性；best-of-two 汇报惯例（我们用于 TTA 开關对比） |
 | **LeWAM**（2610.12818） | 真機每任务 **30 trials**（分数式报告，如 19/30）；GFLOPs/action chunk 记账（270.2 vs 3603.6）＋倒数格式（chunks per TFLOP，13.3×）；仿真 3 任务 vs Diffusion Policy（Transport +16pp）；held-out episode 可解释性分析（重建物体与粗略运动） | GFLOPs/chunk 为标准报告列（§8.3）；真機 30 trials/任务；可解释性协议并入 §8.8 |
-| **JEPA-WM 系统研究**（2512.24497） | 「组件×环境」矩阵消融（架构×目标×规划器）跨 8 环境（Maze/Wall/Push-T/Metaworld×2/Robocasa×2/DROID）；6 checkpoints ±std；多规划器配置（CEM-L2/GD/Adam/Nevergrad）含失败模式记录（梯度法 contact-rich 卡 local minima）；结论结构「findings → recommended recipe」 | A1–A13 按「组件×LocoMan 类别」矩阵组织；实验后写「findings → recipe」小节（论文第二贡献） |
+| **JEPA-WM 系统研究**（2512.24497） | 「组件×环境」矩阵消融（架构×目标×规划器）跨 8 环境（Maze/Wall/Push-T/Metaworld×2/Robocasa×2/DROID）；6 checkpoints ±std；多规划器配置（CEM-L2/GD/Adam/Nevergrad）含失败模式记录（梯度法 contact-rich 卡 local minima）；结论结构「findings → recommended recipe」 | A1–A15 按「组件×LocoMan 类别」矩阵组织；实验后写「findings → recipe」小节（论文第二贡献） |
 | **GR00T 2**（GEAR 页/CoRL 2026） | 50 unseen tasks：zero-shot 40%（40/50 至少成功一次）→1-shot 71%→5-shot 95%（37/50 全成功），30 分钟 LoRA/单张 RTX 5090、每任务 <3min 数据；per-task post-training 图；**诚实标注输的地方**（Lightning「trails on 5 of 6 Dexter tasks, ties on the sixth」）；延遲最佳化量化（median −66–86%、2.9–7.2×；38ms RTX 5090/124ms Thor）；失败归因分析（DreamZero：失败多在影片生成端，Figure 16 生成-执行对齐）；多 benchmark 榜（RoboCasa365/RoboLab/RoboDojo/MolmoSpaces） | K-shot 协议（§8.3）；「诚实标注输的地方」写法（vs WB-WAM/GR00T 2 per-task 胜负表）；延遲 median＋p95；失败归因并入 §8.8 |
 | **π0.5**（2504.16054） | 同任务多变体对比（π0.5 vs π0-FAST+Flow vs 不同训练量的 π0，如「盤子入水槽」≈91/55/41/19%）；资料量×成功率曲线；高层推理 7 条件消融 | A10 资料预算曲线采此格式；「训练量为自变量」的消融设计 |
 | **DreamZero**（2602.15922） | 以**研究问题组织**（Q1 zero-shot？Q2 unseen tasks？Q3 cross-embodiment？）；task progress 分数（不仅二值成功率）；定性失败分析（生成误差 vs 动作预测） | 论文以研究问题格式组织（每节回答一个 Q）；task progress 为辅助指标 |
@@ -825,7 +833,7 @@ RSS 2026 CFP 明文要求主論文「self-contained，含 expert 验证 central 
 - **NeurIPS/ICML/AAAI/ECCV/ICCV/ICRA/IROS**：2027/2028 CFP 多未发布，行事历按历史周期模式 [估算]，CFP 发布后逐项复核。
 
 **我们的执行标准（checklist）**：
-1. **预注册**：A1–A13＋H1–H4 的假設与成功判据在实验开始前写入 repo README（commit timestamp 存证）；exploratory 与 confirmatory 明确区分。
+1. **预注册**：A1–A15＋H1–H4＋RQ1–RQ3 判据（§8.15）的假設与成功判据在实验开始前写入 repo README（commit timestamp 存证）；exploratory 与 confirmatory 明确区分。
 2. **统计协议**：真機 ≥20 trials/任务（严格二值，SONIC 式）或 30 trials/任务（LeWAM 式分数报告）；仿真类别子集 ≥100 trials、LocoMan 全量 720 trials；Wilson 95% CI；≥3 训练 seeds＋多 evaluation checkpoints 报 ±std（SONIC/JEPA-WM 惯例）；初始场景钉死为 LocoMan 每任务 20 场景。
 3. **公平比较**：所有基线在 released harness 重跑（Track A 同数据）；引用分數与重跑分數分列；best-of-two 式报告明示；调参预算对各方法相等（同 GPU-hours、搜索空间公开）。
 4. **可复现包**：代码＋checkpoints＋训练配置＋data manifest（Track B 外部资料逐项）＋仿真环境版本（Isaac Sim/MuJoCo/SONIC 1.1 精确版本）＋硬件描述（Jetson Thor/Orin NX/RTX 5090）＋LocoMan harness 版本锁定。
@@ -847,10 +855,10 @@ RSS 2026 CFP 明文要求主論文「self-contained，含 expert 验证 central 
 | CoRL 2027 [估算 ~2027/5/27–28；会议 ~2027/11] | M4–5 | M5–6 首次全量评测勉强赶上；仅仿真无真機、风险高 | △ 仅当 M3–5 大幅提前 |
 | NeurIPS 2027 [估算 ~2027/5 中] | M4–5 | 与 CoRL 同窗口；ML A 级但仅仿真内容偏薄 | △ 高风险备选 |
 | CoRL 2027 LBR [时程依官方，历史约夏季] | M7–8 | 初步结果（A1–A3＋首次 720 trials）＋benchmark 贡献；非 archival、与主投不冲突 | ◎ checkpoint |
-| AAAI 2028 [估算 ~2027/8 中] | M7–8 | 仿真＋A1–A13 大部分完成；「world model＋goal-conditioned planning」通用 AI 框架 | ◎ **主链第一站** |
+| AAAI 2028 [估算 ~2027/8 中] | M7–8 | 仿真＋A1–A15 大部分完成；「world model＋goal-conditioned planning」通用 AI 框架 | ◎ **主链第一站** |
 | ICLR 2028 [估算 ~2027/9 底；ICLR 2027 已过 2026/9/25] | M8–9 | **学习线最适配**：JEPA 表徵学习＋systematic recipe（JEPA-WM 血统常出现于 ICLR）；仿真＋真機第一波 | ◎ 激进替代 |
 | ICRA 2028 [估算 ~2027/9] | M9 | 单盲、机器人系统框架；与 ICLR 2028 同窗口（二选一） | △ 备选 |
-| RSS 2028 [估算 Stage 1 ~2027/12、全文 ~2028/4、会议 ~2028/7；两阶段制] | M12–19 | **完整故事**（720 trials＋真機＋A1–A13＋排行榜），匹配 M11–12 写作期 | ★ **主链第二站** |
+| RSS 2028 [估算 Stage 1 ~2027/12、全文 ~2028/4、会议 ~2028/7；两阶段制] | M12–19 | **完整故事**（720 trials＋真機＋A1–A15＋排行榜），匹配 M11–12 写作期 | ★ **主链第二站** |
 | ICML 2028 [估算 ~2028/1 底] | M13 | 与 RSS 2028 Stage 1 同窗口，且 RSS 条款「重疊數天即違規」→ 实质互斥；若强调 scaling/recipe 分析（A9、findings→recipe）选 ICML | ◎ 备选（与 RSS 二选一） |
 | ECCV 2028 [估算 ~2028/3 初] | M15 | 需拆出「JEPA dense features」表徵论文——贡献被 split | △ 不推荐 |
 | CoRL 2028 [估算 ~2028/5]／NeurIPS 2028 [估算 ~2028/5]／IROS 2028 [估算 ~2028/3]／RSS 2029 | M15+ | 兜底 | 兜底 |
@@ -1005,6 +1013,317 @@ R1–R4 是**量化、免人类、无重建**的主审计——直接回答提�
 
 **成本**：V.1/V.2 主要是标注成本（~1,800 goals × 3 annotators × 2 审计 ≈ 万级判断，VLM 初筛＋人类复核可压到千级）；V.3 是仿真 rollout 成本（每 checkpoint 50–100 goals）；decoder 训练一次（小模型）。相对 A1–A14 全计划，Stage V 预算 <15%【估算】，但它是所有后续实验的门票——这个比例划算。
 
+### 8.15 研究問題與預注册實驗：三个能力目標（v0.15 新增）
+
+本节把提案人的三个研究方向从「文獻調研判定」升级为「**实验验证并做到**」的能力目標：
+
+- **RQ1（scaling）**：scaling law 在 JEPA 中行不行——行为何行、不行为何不行，都要有依据；
+- **RQ2（多模态统一）**：视觉、语言、动作在**同一 latent space 相互促进学习**；
+- **RQ3（zero-shot）**：通过语言理解**从未训练过的任务**并在物理世界完成它。
+
+三者复用既有基建（Stage S reference bank、Stage C predictor 訓練、§8.13 SVP、§8.14 Stage V gate、
+§8.7 ablation 協議、LocoMan harness），不新建平行系統。**執行優先級【估計，資源現實】**：
+RQ3 held-out 協議先行（最便宜——harness/bank/VLM 命名已就緒、novelty gap 最強：人形 composition ≤5% 未證）
+→ RQ2 因子消融（中等成本、L4 空白）→ RQ1 scaling study（400–700 GPU-hours＋latents 快取基建、週級）。
+此次序对应 IMPLEMENTATION_PLAN Phase 12（P12.6–P12.8）的 RQ 臂次序建議。
+
+#### 8.15.1 RQ1：JEPA 的 scaling law 行不行？
+
+**（a）能力目標（「做到」的分层定义）**
+
+「行」不是单一命题，拆成三个可验收刻面（facets）：
+
+1. **刻面 1——power-law 成立**：在机器人域（action-conditioned、人形 loco-manipulation latents）上，
+   Stage C predictor 的 loss 對 (模型規模 N, 資料量 D, 算力 C) 是否存在可拟合的 power law；
+   验收＝拟合 R² 与 MAPE 达报告标准＋**外推验证**（用小規模网格拟合、预测大規模档位，实测落在预测区间内）。
+2. **刻面 2——系数可迁移**：LeVJEPA（arXiv:2612.06223 [極新——camera-ready 前复核 v-number]）的
+   compute-optimal 系数（模型重、資料輕）在人形域是否复现或系统性偏离——偏离本身即是结果。
+3. **刻面 3——閉環傳導**：predictor 規模增益是否传导到 36-task 成功率（对照 Track A 同 split
+   重跑的 WB-WAM 基線；現記分 SOTA 62.95% 是全 121 任務协议的參考線、**不可直接互比**，§8.2 誠實備註）。
+
+**（b）为什么行／为何不行（机制分析，证据锚定）**
+
+行（表徵/預測 loss 層——已实证）：
+- LeVJEPA（arXiv:2612.06223 [極新]）：第一篇系統性 JEPA scaling law 論文——encoder 5.5M–1.01B、
+  ~170,000 小時影片，導出兩條 power law（收斂訓練＋nominal one-pass）；test loss 對下游
+  （影像辨識/影片理解/機器人 LIBERO probe）強相關；compute-optimal 偏向**模型大、資料少**：
+  ℓ*-E ∝ C^-0.176、N* ∝ C^0.699、T* ∝ C^0.342（對照 Chinchilla 約 ~0.5/0.5）；fresh-data 極限
+  T* ∝ N*^0.489、主 law T* ∝ N*^0.812；拟合 MAPE 0.66%（参考基准，非我们门槛）。
+- V-JEPA 2（arXiv:2506.09985）：encoder 300M→1B（ViT-L→ViT-g）六任務平均 +1.5pp；資料 2M→22M videos
+  持續增益（離散 ablation、非拟合 law）。I-JEPA（arXiv:2301.08243）Table 5 同向。
+- TD-MPC2（arXiv:2310.16828）：decoder-free 世界模型 1M→317M 參數、80 任務分數 16.0→70.6
+  （≈log-linear、未飽和）；317M 僅 33 GPU-days（RTX 3090）——規模化不需要集群。
+- 世界模型/策略側（arXiv:2411.04434, ICML 2025）：embodied pre-training 存在 Kaplan 型 power law
+  （WM-Token-256：N_opt∝C^0.49/D_opt∝C^0.51；WM-Token-540：0.62/0.37；BC-CNN：0.66/0.34），
+  且 **894M 外推驗證成功**——我們的 fit 方法論直接照此。
+- 結構同構佐證：StageWAM（arXiv:2608.10780 [極新]）凍結 V-JEPA2 encoder＋可訓練 JEPA predictor
+  在 RoboTwin 2.0 達 90.25%（clean 91.42/rand 89.08），移除 JEPA 分支掉最多（87.23%）——
+  與 JAGUAR「凍結 latents＋訓練 predictor」同構。
+- 機制：latent prediction 避開像素級 noise floor、容量花在語義；SSL 文獻中表徵品質對規模的邊際報酬多為正。
+
+谨慎（為何可能不行——全部有量化或文献依据）：
+- **collapse 取決於模型/資料比值**（arXiv:2209.15007：非对比方法模型相对資料過小會部分 dimensional collapse；
+  PCA 奇异值 AUC 可度量且與下游性能線性相關 R²=0.950；arXiv:2110.09348：InfoNCE 低秩投影機偏置）。
+  LeVJEPA 的 fresh-data T*∝N*^0.489 恰是「模型必須 grow faster than data」的反面印證。
+- **EMA teacher×規模的定量交互＝文獻空白**：LeVJEPA 用 EMA 但未做 decay×模型規模 ablation [uncertain]。
+- **域遷移未驗證**：LeVJEPA 系数来自網路影片域（egocentric/人類影片）；人形本體感覺＋全身動力学的
+  latents 統計不同——law 可能不成立。**這正是我們的 scaling study 機會：否定了也是結果。**
+- **視覺品質≠控制成功**（arXiv:2510.18135 World-in-World）：loss 下降不必等於任務成功；
+  同文警告後訓練（action-observation 資料）scaling 比升級預訓練生成器更有效。
+- **規模本身不保證**：TD-MPC 前代（無 ensemble/保守設計）多任務隨規模變差（19→~7）——需要演算法配套
+  （對應我們的 N3 風險項/A3）。
+- CLIP 系瓶頸效應（arXiv:2212.07143）：小模型加資料不加 samples-seen → 性能不變甚至退化。
+- 機器人域 JEPA 失敗案例的系統性研究：**未找到公開論文** [gap]。
+
+**（c）實驗設計**
+
+前提槓桿：凍結 V-JEPA 2 encoder（d=1024、P=256@256px）→ **latents 預計算快取**
+（disk 6.5TB 綽綽有餘：每百萬幀原始 fp16 ~0.5TB、可壓到 <0.2TB）；訓練時只跑 predictor——
+這是能做 scaled study 而不需集群的關鍵。
+
+| 軸 | 档位 | 依据 |
+|---|---|---|
+| **predictor 規模（主軸）** | ~10M/50M/150M/300M/500M 五檔；兩階段協議：先固定資料與步數測 L(N,D)、再固定 FLOPs 重跑拟合 compute-optimal | 2612.06223 兩條 law 設計；2411.04434 Frontier/Parametric fit 方法 |
+| 凍結 encoder 規模 | V-JEPA 1 公開 checkpoint（ViT-L/16、ViT-H/14、ViT-g/16）＋V-JEPA 2 ViT-g，4 檔；測上游表徵品質是否改變 law 截距/指數 | I-JEPA Table 5、V-JEPA 2 ablation；注意 latents 維度不同→統一 projection-to-1024、projection 計入計算 |
+| 預測 horizon | K=1/4/8/16 幀 | H-JEPA 多時間尺度論證；2510.18135 可控性發現 |
+| 資料量 | 10%/30%/100%，**任務數 vs 每任務 demos 兩條線都掃** | arXiv:2410.18647：環境/物體多樣性 > demo 數量（多樣化 env-object pairs → 新場景 ~90%） |
+| ensemble M | 2/4/8；測風險能量校準隨規模的變化 | JAGUAR 特有（空間分解風險能量），無文獻先例→novelty；呼應 A3 |
+
+固定協議：同一 train/val/test 分割、同一 latents 快取、同一 optimizer/LR schedule、每配置 ≥3 seeds；
+C 軸＝predictor FLOPs（6ND 近似）＋實測 GPU-hours；36-task benchmark 用統一評估腳本盲測。
+
+指標：Stage C loss（latent prediction MSE＋cosine）；linear probe（凍結 latents 任務探針，
+I-JEPA/CLIP 協議）；SVP/collapse AUC（奇异值譜/有效秩，2209.15007 協議）＋ensemble 分歧度；
+36-task 成功率（对照 Track A 同 split 基線）；power-law MAPE。
+
+**（d）預注册指标与判据**
+
+- **判据 1（刻面 1）**：主軸网格 power-law 拟合 R²【目標：pilot 後鎖定；参考 2612.06223 報告 MAPE 0.66%
+  作為「可拟合」的可达性参考，非我们门槛】；**外推验证**＝fit 於 10–150M 档位→預測 300/500M，
+  实测 loss 落在预测区间【目標】。不成立→「機器人域 JEPA predictor 無 Kaplan 型 law」负结果如实报告。
+- **判据 2（刻面 2）**：报告我们拟合的 N*/T* 指數 vs LeVJEPA（0.699/0.342）vs Chinchilla（~0.5）——
+  結論三选一：复现／系统性偏离（给新系数）／不成立。三者都是可发表结果。
+- **判据 3（刻面 3）**：規模→SR 传导曲线；若 loss 降但 SR 平（2510.18135 模式）→ honest 报告
+  「表徵層 law 與閉環成功脱钩」，N 主张降级。
+- **護欄**：collapse 曲面（有效秩/AUC vs 規模）每档必报；保留「encoder 微調（LoRA 級）vs 凍結」对照组
+  ——若冻結 encoder 天花板壓制大 predictor（表徵好≠控制好用），规模决策重估。
+- **负结果纪律**：law 不成立/系数不迁移/collapse 在大規模出現——全部照实报告（§8.5 预注册纪律、§12.5）；
+  「第一份機器人域 JEPA scaling 负证据」本身填补 [gap]（JEPA 機器人失敗案例系統性研究無公開論文）。
+
+**（e）資源預算与時程**
+
+硬體：2×RTX PRO 6000 Blackwell（96GB），GPU1 實驗用。latents 預計算 ~2 GPU × 3–5 天
+[uncertain：取決於 LocoMan 實際幀數]；150M predictor、cached latents、batch 1024 → ~4–8 GPU-hours/run；
+主网格 5 sizes × 3 seeds × 2 協議 ≈ 90 runs ≈ **400–700 GPU-hours ≈ 2 台機器 1–2 週**；
+encoder 規模軸（4 檔 × 3 seeds，需重算 latents）額外 ~1–2 週。**總計 ~4–6 週可在現有硬體完成，無需集群。**
+時程对应 §11：latents 快取基建可與 Stage A/B 並行（M2–4）；主网格在 Stage C 完整訓練（F2）後跑（M5–6 起）。
+瓶颈诚实：36-task 評估的機器時間可能比訓練更貴，需平行化排程。
+
+**（f）風險与誠實預期**
+
+- 域遷移失敗（law 不成立）＝有意義的负结果，但论文叙事要从「我们发现 law」预备为「我们界定边界」。
+- 凍結 encoder 天花板：若 V-JEPA 2 latents 對 G1 本體動態編碼不足，scaled predictor 也救不了（LoRA 对照组分离原因）。
+- 2612.06223/2608.10780 極新且無獨立複現（呼應 2611.35605 普查教訓，見 §8.15.4）——引用前复核 v-number。
+
+#### 8.15.2 RQ2：多模态统一——视觉、语言、动作在同一 latent space 相互促进
+
+**（a）能力目標（分层定义）**
+
+「相互促進」的 operationalization 是三个可测命题：
+- **MP1（文字→）**：文字監督改善視覺表徵/預測/控制（Δ>0，相對 λ_txt=0 臂）；
+- **MP2（動作→）**：動作條件/動作監督改善預測表徵（Δ>0＋action-sensitivity 指標）；
+- **MP3（交互）**：**交互項 I 超加性＝相互促進成立的判据**——两因子同时开启的增益 > 各自单独增益之和
+  （difference-in-differences），且 95% CI 不跨 0。
+
+「同一空間」按證據密度光譜分層定位（RQ2 的novelty 坐標）：
+L0 串接/條件化（多）→ L1 shared embedding（視覺+語言強：ImageBind 無音訊監督下 zero-shot ESC top-1
+**66.9%**（有監督 AudioCLIP 68.6%）；MSR-VTT 文字→影片檢索 R@1：audio-only 6.8% → audio+video **36.8%**
+——涌現跨模態能力；但 modality gap 理論系證明「同一空間」≠「完全對齐」）→ L2 條件化共享 latent
+（JEPA 式證據集中層：V-JEPA 2-AC 僅 <62 小時無標記 robot 影片（Droid）post-train → zero-shot 抓取操作
+約 65–80%（reach 100%）；能量最小化規劃比影片生成快一個数量级）→ L3 統一 tokenizer
+（WorldVLA/Magma：有雙向促進數字也有目標不匹配報警）→ **L4 統一連續 latent＋JEPA 式 joint objective
+＝空白地帶＝JAGUAR 機會**（我們的 A15 就是打這一層）。
+
+**（b）为什么行／为何不行（机制分析，证据锚定）**
+
+行（雙向促進的现有数字）：
+- 語言→表徵/控制：CLIPred（PMLR v322, 2026-02）語言監督＋JEPA jointly training 勝過單獨/序列；
+  OTTER 拿掉語言 token ~-10%；π0.5 OOD follow 94-95% vs no-WD 80%；CLIP-RT（arXiv:2411.00508）
+  語言作為訓練訊號收集示範可行。
+- 動作→表徵：LAPA 純影片 latent actions 戰勝真實動作標籤預訓練；GR00T +4.2~8.8pt；RT-X +50%/3×
+  （arXiv:2310.08864）。
+- 結構印證（文獻×JAGUAR 設計交織，integration 表）：JEPA Dots（arXiv:2611.24062 [極新]）的
+  「指令應影響動作選擇、不應改變固定動作在相同觀察下的預測後果」——指令直接條件化 world prediction
+  使預測被污染，雙 latent 分離後 **76.0→84.9**——直接支持 JAGUAR 把文字放在 LGF（合成 goal）＋RAG-2（對齐）
+  而非灌進 J1 predictor 的既有設計。
+
+不行/谨慎（全部有量化证据的反面机制）：
+- **梯度干擾**：Knowledge Insulation（Physical Intelligence）——隨機初始化 action expert 的梯度干擾
+  預訓練 VLM backbone→語言跟隨崩；解法 stop-gradient＋VLM co-training；items-in-drawer：ours 95% completion/
+  84% language rate vs joint-training 74/69、π0 58/70；π0 需 7.5× 步。JAGUAR 凍結 encoder 已避開一大半，
+  但 J1/J2 新 head 對共享 predictor 的梯度仍需隔离設計。
+- **模態崩潰**：polysemantic neurons 随模态数 m(m-1) 二次增長→弱模態被擠出（ICML 2025，
+  PMLR v267 "A Closer Look at Multimodal Representation Collapse"）；對比損失不移除 modality-specific
+  資訊→對齐停滯（IB 論文，PMLR v267）。
+- **目標不匹配**：離散語言 token 與連續 latent/動作回歸的損失幾何不同——WorldVLA 動作 token SR -10~50%；
+  JEPA 的 L1/L2 預測目標與對比目標的梯度方向可能相互拉扯（CLIPred 的 loss-weighting 敏感是直接先例）。
+- **語言污染動力學**（JEPA Dots，arXiv:2611.24062 [極新]）：圖省事把 sub-task 文字直接條件化 world prediction
+  → 模型用「指令」捷徑解釋狀態變化、破壞 dynamics 預測的動作一致性。
+- **gap**：「action 改善視覺表徵品質本身」缺乏受控消融（V-JEPA 2 未報）——JAGUAR A15/A2 臂可產出該證據。
+
+**（c）實驗設計（A15 因子消融）**
+
+因子网格：**F1 文字監督 λ_txt ∈ {0, 0.1, 0.3, 1.0} × F2 action conditioning on/off**（8 cells）
+＋**F2b predictor 含/不含文字**（嵌套子集）→ 臂 A0–A8（A0＝基線 λ0×off、A1＝文字 only λ0.3×off、A2＝動作 only λ0×on、A3＝both、A4＝A3＋RAG-5、A5–A8＝機制解析：λ grid／text-dropout／negative 組成／F2b——正式 cell 對映 P12.6 落地時写死於 configs/ablations.yaml）；
+每臂 ≥3 seeds、Stage C 完整訓練排程（F2 基建）、cached latents 复用（與 RQ1 共享基建）。
+文字监督落点遵循既有設計：RAG-2 InfoNCE 對齐＋LGF 條件（**不灌進 J1 predictor**——JEPA Dots 教訓）；
+F2b 是「predictor 直接吃文字」的對照臂，用于定量复现污染效应。
+
+護欄套件（每臂必报，防止「促进」以崩潰為代價）：
+- **modality gap**（視覺/語言/動作 embedding 幾何）；
+- **D-AUC ≤0.65**（复用 RAG-5/R4 协议——语言侧生成可辨別性）；
+- **mode coverage**（M6——文字條件下的目標分佈覆蓋，防语言.token 挤掉動作變体）；
+- **語言侵蝕 probes**（INT-ACT 式 paraphrase/negation 擾動：SR 随语义扰动的退化斜率——语义承载检验）；
+- **污染檢查**（換指令、固定觀察→predictor 預測 latent 應不漂移；JEPA Dots 原则的直接测试）；
+- 每目標梯度範數監控（CLIPred loss-weighting 敏感先例；Knowledge Insulation 的 stop-gradient 需求）。
+
+**（d）預注册指标与判据**
+
+- **MP3（主判据）**：交互項 I ＝ [SR(λ_txt>0, action on) − SR(λ_txt=0, action on)] −
+  [SR(λ_txt>0, action off) − SR(λ_txt=0, action off)]（difference-in-differences，36-task SR 或 Stage C loss
+  双指标各报）；**成立判据＝I 的 95% CI 不跨 0 且 I>0【目標】**；≥3 seeds＋checkpoint ±std（SONIC/JEPA-WM 惯例）。
+- **MP1/MP2**：各方向 Δ>0 且 CI 不跨 0【目標】；MP2 附 action-sensitivity（預測誤差對動作扰动的响应）。
+- **護欄過線**：D-AUC ≤0.65；污染檢查「換指令預測不漂移」达標；語言侵蝕 probes 退化在预注册容限内
+  【目標，pilot 校准后锁定】。護欄不過→该臂判「促進不成立（以崩潰為代價）」，不进主结论。
+- **负结果纪律**：I 的 CI 跨 0→「相互促進」降级为「無干擾/單向受益」，如实报告——L4 空白地帶的
+  负结果同样是领域知识（现有证据：雙向促進数字存在但 L4＋JEPA 式 joint objective 无人做受控消融）。
+
+**（e）資源預算与時程**
+
+硬體同上（GPU1 實驗用）。成本【估計】：A15 9 臂 × 3 seeds = 27 runs；Stage C 规模、cached latents
+→ 参考 RQ1 单位成本（150M predictor ~4–8 GPU-h/run）≈ **110–220 GPU-hours**＋评估机器时间；
+F2b 嵌套子集另计。時程：依赖 F2（Stage C 完整訓練）；可在 M5–6 与 RQ1 主网格排队共用 GPU1，
+A15 先行小网格（λ_txt∈{0,0.3,1.0}×on/off）pilot 校准護欄容限后再补全 4 档。
+
+**（f）風險与誠實預期**
+
+- 三目標（FM＋InfoNCE＋predictor loss）同時優化時弱目標可能被擠出（ICML 2025 理論＋M3-JEPA 動機）
+  → 梯度範數監控＋λ_txt 掃描是缓解，不是消除。
+- 若 F2b（predictor 含文字）显著差于分离设计→复现 JEPA Dots 污染结论，反而强化我们「文字放 LGF/RAG-2」
+  的设计决策（文獻×JAGUAR 交織印證的第 2 條）。
+- ThinkJEPA（NeurIPS 2026 poster 150698）僅摘要級 [uncertain]；Qwen-RobotWorld（arXiv:2606.17030）
+  厂商自報 [uncertain]——引用时標注，不作判据锚点。
+
+#### 8.15.3 RQ3：通过语言理解从未训练过的任务并在物理世界完成（zero-shot language→action）
+
+**（a）能力目標（L0–L5 分层＋领域贡献门槛）**
+
+预注册分层 taxonomy（每级独立报告，禁止跨级混报）：
+
+| 層级 | 定义 | 現状（證據錨點） |
+|---|---|---|
+| L0 | seen task（36-task 訓練集内） | sanity check：应接近 §8.2 主结果水平 |
+| L1 | unseen object instance（同任務、新物體） | 已證明（real）：RT-2（arXiv:2307.15818）~6,000 真機軌跡、最佳較次佳基線 >3×；π0.5、OpenVLA |
+| L2 | object-goal combination（新目标组合） | 部分證明：LocoMan unseen-task 軸 object generalization（Table 6：object generalization 最佳 40.00、composition ≤5.00） |
+| L3 | **composition（多子目標任務鏈）** | **未證明＝gap**：LocoMan U5–U8 所有策略 ≤5%（WB-WAM 1.25、π0.5 3.75、GR00T 5.00、MotionWAM 0.00；Overall 6.25–22.50）；COIN（arXiv:2604.16886）CogACT 19.0/1.5、π0 16.1/6.5、GR00T N1 16.7/0.0；RoboCombine 重組 7.7%、PlanMix 9.2%；LIBERO-PRO（arXiv:2510.03827）>90% 模型受控擾動下崩到 0.0% |
+| L4 | unseen environment（新環境） | 已證明（real，桌面級）：π0.5 新 home（unseen 3 廚房+3 臥室、10 trials/任務）；V-JEPA 2-AC 新 lab |
+| L5 | unseen task（語言新指令、从未训练的任务） | 部分證明（條件性）：π0.7（arXiv:2604.15483）out-of-the-box 短時程任務＋跨具身折衣匹配人類遥操作首試（85.6/80 vs 人類 90.9/80.6）；但同文明確：長時程任務直接 prompt 失敗、需語言 coaching（≈交互式 few-shot）。π0.7 的 82.1%/47.3% [uncertain——本輪抓取正文未找到，引用前回查原文圖表] |
+
+**领域贡献门槛【目標】**：人形＋unseen task＋語言＋real robot 目前**零證據＝gap**；
+JAGUAR 若做出 **L3 級（composition）>20% real** 數字即是领域贡献（integration 判定原文）。
+短時程 L5 参照 SayCan（value function 約束 LLM 提案、真機 74% 執行）为早期锚点。
+
+**（b）为什么行／为何不行（机制分析，证据锚定）**
+
+行（结构性支撑——組合失敗根因正是 JAGUAR 設計要解的）：
+- PlanMix 三因子根因：已完成技能不早停、後继技能不早触发、handoff 狀態 OOD；RoboCombine start-state gap
+  ＝**沒有顯式子目標表示與邊界監督**——正是 JAGUAR sub-task 文字鏈＋latent goal 序列＋Stage V 閘門
+  要結構性解決的問題（文獻側強支撐，integration 表第 3 條）。
+- LocoMan 42.37h 资料量级可行：V-JEPA 2-AC 62h Droid→zero-shot 規劃可行（印證表第 4 條）。
+- coaching 机制有先例：π0.7 長時程需語言 coaching——我们的 coaching 臂直接对标。
+
+不行/谨慎：
+- **composition 是已知深坑**：上表 L3 数字全部 ≤5%（人形）/≤9.2%（桌面）——直接 prompt 長時程失敗是
+  π0.7 同文明確结论；「zero-shot」宣称本身有方法論問題（web 污染：「unseen」不可嚴格核验，arXiv:2602.22001）。
+- **可行性過濾能提升 zero-shot 成功率無先例驗證**——SayCan 是早期證據但不同机制；
+  「latent goal 可行性過濾（SVP-as-filter）提升 zero-shot 成功率」＝**JAGUAR 自己的实验责任（A14）**。
+- **證據質量警告**（arXiv:2611.35605 普查：232 篇、僅 8.1% 報離散度、0 篇獨立複現）→ 我们的协议必须
+  Wilson 区间＋显式資料邊界聲明＋同 split 重跑基線（Track A）＋閉源基線只報官方數字並標注不可比。
+
+**（c）實驗設計（held-out 協議）**
+
+- **切法**：訓練集＝36-task benchmark 全集（replay/自動計分基建直接复用）；held-out＝其余 **85 任務**，
+  按 6 类分层抽样核对每类覆盖（若某类在 36 中缺失，held-out 结论按类报告、不外推）。
+  协议对照诚实：WB-WAM 62.95 / GR00T N1.7 48.88 / π0.5 48.02 是全 121 任務 × 20 配置协议的数字——
+  JAGUAR 用 36-train 协议，**必須用相同 split 重跑三个基線（Track A 等数据）**，不得直接拿旧榜分数当对照。
+- **规模**：≥20 配置/任務（LocoMan 每任務 20 固定初始場景协议）；real ≥10 trials/任務（真機子集）。
+- **LGF zero-shot 三臂**：
+  1. **主臂**：新指令→VLM 分解（LGD 訓練）→sub-task 文字鏈→LGF 合成 latent goals→J1 執行→Stage V/SVP 查核；
+  2. **fallback 臂**：檢索鏈（episodic memory 最近邻 goal）——量測「生成 vs 检索」在 held-out 上的差距；
+  3. **coaching 對照臂**：執行中語言 coaching（交互式 few-shot）——对标 π0.7 长时程结论，
+     回答「zero-shot 纯自主」与「允许 coaching」的边界在哪。
+- **SVP-as-filter（A14）**：(a) 全執行 LGF 目標 vs (b) 只執行通過 SVP online 過濾（M1＋M6＋M7）的目标，
+  失敗者触發修復/fallback；判据 (b)≥(a)＋invalid-goal 執行次數显著更少；(b) 不優於 (a)→SVP 降级为
+  diagnostic tool（誠實报告）。**注**：「可行性過濾提升 zero-shot 成功率」無先例——這是我們的实验责任，
+  不是可以引用的結論。
+- **gate 校准曲线**：把 Stage V gates/SVP metrics 当预测器评估——reliability diagram＋分層 AUC 报告
+  （gate predicts「此 goal 任務會成功」vs 實際結果）；**若 gate 在 L3/L5 失去判別力，本身是論文級發現**
+  （generation-time 验证机器的能力边界）。
+- **統計与污染紀律**：所有分層 SR 報 Wilson 95% CI；显式資料邊界聲明（哪些任務/物體进过訓練，
+  Helix 式排除训练涉 items 审计——LocoMan 任務-物體 split 检查）；闭源基線（π0.7）只報官方數字並標注不可比。
+- **失败归因**（§8.13 拆解直接复用）：「goal-reaching rate」×「goal-reached⇒task-success rate」——
+  前者低＝LGF/goal 無效；後者低＝分解或执行錯。
+
+**（d）預注册指标与判据**
+
+- **分层 SR＋区间（主指标）**：L0–L5 每级独立报告 Wilson 95% CI；类别子集 ≥100 trials 才下结论（§8.5）。
+- **领域贡献门槛**：L3（composition）>20% real【目標】；L5 短時程 out-of-the-box SR 対照 SayCan 74% 锚点
+  （不同域、只作参考線）。
+- **三臂对比**：主臂 ≥ fallback 臂【目標】（若检索臂胜→LGF 生成在 held-out 无价值，N1 主张降级）；
+  coaching 臂与主臂的差距量化「自主 zero-shot」的真实边界。
+- **A14 判据**：(b)≥(a)【目標】。
+- **gate 校准**：分层 AUC 报告＋「L3/L5 判別力是否保持」的预注册问题句（答案无论正反都报告）。
+- **负结果纪律**：若 L3–L5 全崩（复现 ≤5% 模式）→ 报告为「人形 composition 能力边界」负结果＋
+  根因归因分解；配合 PlanMix/RoboCombine 根因对照（我們有無子目標邊界監督的差異即可量化對比——
+  主臂 vs 無鏈基線的 L3 差距就是「顯式子目標表示」的价值）。
+
+**（e）資源預算与時程**
+
+最便宜的一个（integration 優先級建議第一）：harness（LocoMan replay/自動計分）、Stage S reference bank、
+VLM 命名管线均已就緒。**成本【估計】**：仿真评估 85 任務 × ≥20 配置 × 3 臂 ≈ 数千 trials 级
+（harness 吞吐量 pilot 校准后给 GPU/機器時預算）；真機子集 ≥10 trials/任務 × 抽样子集；
+训练增量小（复用 F2 Stage C  checkpoints，LGD/LGF 已训）。時程：協議設計与 split 凍結可自 M1–2 開始；
+held-out 评估在 Stage V G1/G2 通過後与全量评测（M5–6）合排；真機臂对齊 §11 M9–11 真機輪次。
+
+**（f）風險与誠實預期**
+
+- **污染风险**：「unseen」不可嚴格核验（arXiv:2602.22001）——显式資料邊界聲明＋split 审计是协议义务，
+  不是附加项。
+- **sim-to-real**：LocoMan 論文已展示对应實體任務的 zero-shot 迁移路径可行（§8.6 主套件同源），
+  但 gap 是显式指标、不假设消失。
+- **policy–controller 兼容性（N10 警告）**：更换低层控制器可致 SOTA 崩塌——**62.95→21.31**
+  （ScaleBFM 对照；IMPLEMENTATION_PLAN P12.9）。我们的协议钉死 SONIC 1.1 低层（与基准一致），
+  任何控制器变动必须重跑、不得外推。
+- **LGF 循环性**：LGF/Verify–Repair/encoder 三者皆学习模型、可能共享失败模式自我确认（§8.13 已列）——
+  外部錨點層級（真機二值成功率为最终裁决）＋gate 校准曲线是本 RQ 的破循环机制。
+- **证据质量普查教训**（2611.35605：232 篇仅 8.1% 報離散度、0 篇独立複現）：我们的每个数字带 CI、
+  每个「unseen」带边界声明——这也是论文的方法论贡献点。
+
+#### 8.15.4 跨 RQ 共同纪律
+
+1. **预注册**：RQ1–RQ3 假設与判据在实验开始前写入 repo README（commit timestamp 存证，§8.11 checklist 第 1 条
+   的范围从 A1–A13 扩展到 A1–A15＋RQ 判据）；exploratory 与 confirmatory 明确区分。
+2. **统计**：Wilson 95% CI、≥3 seeds＋多 checkpoint ±std、类别子集 ≥100 trials、真機严格二值——
+   全部沿用 §8.5/§8.11 既有协议，不为 RQ 另设宽松标准。
+3. **负结果纪律**：三个 RQ 的每个判据都预写了失败路径（§8.15.1(d)/2(d)/3(d)）；负结果照实报告并
+   计入贡献（§12.5 模式）。
+4. **極新文献复核**：arXiv:2612.06223、2608.10780、2611.24062、2610.10515（＋2612.01678 LocoMan、
+   2612.30380 組合泛化诊断）camera-ready 前逐一复核 v-number 与关键数字；π0.7 82.1%/47.3% [uncertain]；
+   厂商自報（GR00T N1.7 EgoScale、Qwen-RobotWorld）標 uncertain；2026 新作無獨立複现（2611.35605 普查）。
+5. **资源现实**：全部实验在 2×RTX PRO 6000 Blackwell（GPU1 實驗用）＋LocoMan harness 内排程；
+   RQ 臂次序 RQ3→RQ2→RQ1；基建 F1–F4（Stage S 全量 bank、Stage C 完整訓練、policy assembly adapter、
+   校準 pass-2）共享并行。
+
 ---
 
 ### 9. Novelty 總表（每條 ↔ 最近前期工作 ↔ 差异 ↔ 验证 ablation）
@@ -1039,6 +1358,7 @@ R1–R4 是**量化、免人类、无重建**的主审计——直接回答提�
 | **§5 数学假设（A1–A3、P1–P4）对训练后模型未验证**（v0.2 新增） | 中 | 理论主张被审稿人挑战 | 全部标注【设计依据】；每条配实证检查（能量双峰性→P3、方差-失败率相关→P1/P3、取樣效率→P2/A2） |
 | 「latent vs 影片」路线之争被 GR00T 2/WB-WAM 開源压制 | 中 | 审稿人质疑动机 | §4.9 算力经济学 + §8.8 可除錯性协议给出可量化对比；WB-WAM 的类别弱項（Long-Horizon 42.04、Postural 51.00）是明确的差异化空间 |
 | **Helix 02 工業 tri-system 先發**（v0.3 新增） | 中 | 「三層架構」叙事被工業界先做、novelty 被稀釋 | §2.6 差异分析：我們的 novelty 不在「有無三層」而在**層间流什麼**——雙向可行性接口（N5）、latent 目標鏈（N1）、後果驗證（N2/N3）、TTA（N4）皆為 Helix 02 所無；且 Helix 閉源、無法上 LocoMan 同基準比較 |
+| **Composition zero-shot 全崩（RQ3 L3 ≤5% 模式复现）**（v0.15 新增） | 高（現行文獻受控量測全部 ≤5%：LocoMan U5–U8/COIN/RoboCombine/PlanMix） | RQ3 主主張降級 | 預注册負結果路徑：報告「人形 composition 能力邊界」＋根因歸因分解（goal-reaching×success）；主臂 vs 無鏈基線的 L3 差距＝顯式子目標表示的價值量化（§8.15.3） |
 
 ---
 
@@ -1046,13 +1366,13 @@ R1–R4 是**量化、免人类、无重建**的主审计——直接回答提�
 
 | 月份 | 里程碑 | 交付/验收 |
 |---|---|---|
-| M1–2 | 環境與資料：LocoMan harness 整合（LocoManBench repo、LeRobot 訓練集、replay/自動計分）；**基線重跑脚手架**（π0.5、GR00T N1.7、WB-WAM-Official）；GEAR-SONIC 權重適配；可行性估計頭原型；**Stage S sub-task 切分管线＋reference bank v0（提案人前处理想法，§7 S 列）＋preliminary LGF/RAG v0（reference 上训练）＋Stage V 门槛预注册** | LocoMan-Base 720-trial 协议在我們環境复现；基線重跑分與論文分对比表（漂移檢查）；**A1–A14＋H1–H4＋Stage V G1/G2 判据预注册完成（§8.11/§8.14，repo README＋timestamp）**；reference bank v0＋切分 QC 抽样报告；preliminary LGF v0 |
+| M1–2 | 環境與資料：LocoMan harness 整合（LocoManBench repo、LeRobot 訓練集、replay/自動計分）；**基線重跑脚手架**（π0.5、GR00T N1.7、WB-WAM-Official）；GEAR-SONIC 權重適配；可行性估計頭原型；**Stage S sub-task 切分管线＋reference bank v0（提案人前处理想法，§7 S 列）＋preliminary LGF/RAG v0（reference 上训练）＋Stage V 门槛预注册** | LocoMan-Base 720-trial 协议在我們環境复现；基線重跑分與論文分对比表（漂移檢查）；**A1–A14＋H1–H4＋Stage V G1/G2 判据预注册完成（§8.11/§8.14，repo README＋timestamp）**；reference bank v0＋切分 QC 抽样报告；preliminary LGF v0；RQ3 held-out split 凍結＋協議預注册（§8.15） |
 | M3–4 | Stage A/B：encoder 域差评估；latent action 預訓練；**LGD-1 reference SFT＋LGD-2 对抗偏好；RAG-1/2/5（reference FM＋JEPA 对比＋latent discriminator GAN 暖启动）**；**Stage V Wave 1（V.1 分佈级＋V.1b reference 级 R1–R4 主审计＋V.2 OOD/切分 QC 人类审计）→ gate G1 决策** | B 階段動作先驗在 A8 框架下初測有效；reference bank v1＋切分 κ 报告；**G1 报告（過→继续；不過→§8.14 决策树）** |
-| M5–6 | Stage C：predictor + 能量 + 混合規劃器；**LGD-3 執行接地優勢 RL（需 J1）；RAG-3 predictor 一致性＋RAG-4 能量加权（需 predictor）**；**Stage V Wave 2（V.3 GFS＋sim-render＋V.4 校準）→ gate G2 决策；G2 通過後才开跑首次 LocoMan-Base 全量评测（720 trials）** | **G2 报告**；A1–A3、A7、A9、A11 ablation 完成；Overall 达到 WB-WAM 分数的 90%+【阶段目标】；G2 未过→§8.14 降级路徑（主线暂停、J1 以 oracle goals 归因验证） |
-| M7–8 | （**G2 已過**为前提）J2 全量＝**LGD -trained 分解器＋RAG-trained LGF**＋Verify–Repair；進度監控；**CoRL 2027 LBR 投稿（时程依官方）＋ AAAI 2028 投稿（预计 ~2027/8，主链第一站，§8.11）** | A5、A12 完成；Long-Horizon 类 ≥45%【阶段目标】；LBR 短论文＋LocoMan-Base 排行榜上榜 |
+| M5–6 | Stage C：predictor + 能量 + 混合規劃器；**LGD-3 執行接地優勢 RL（需 J1）；RAG-3 predictor 一致性＋RAG-4 能量加权（需 predictor）**；**Stage V Wave 2（V.3 GFS＋sim-render＋V.4 校準）→ gate G2 决策；G2 通過後才开跑首次 LocoMan-Base 全量评测（720 trials）** | **G2 报告**；A1–A3、A7、A9、A11 ablation 完成；Overall 达到 WB-WAM 分数的 90%+【阶段目标】；G2 未过→§8.14 降级路徑（主线暂停、J1 以 oracle goals 归因验证）；RQ 基建：A15 小网格 pilot（護欄容限校准）＋RQ1 latents 快取基建（§8.15） |
+| M7–8 | （**G2 已過**为前提）J2 全量＝**LGD -trained 分解器＋RAG-trained LGF**＋Verify–Repair；進度監控；**CoRL 2027 LBR 投稿（时程依官方）＋ AAAI 2028 投稿（预计 ~2027/8，主链第一站，§8.11）** | A5、A12 完成；Long-Horizon 类 ≥45%【阶段目标】；LBR 短论文＋LocoMan-Base 排行榜上榜；RQ1 主网格（400–700 GPU-hours，§8.15.1） |
 | M9–10 | 門控 TTA + 優勢蒸餾；真機第一輪；（激进替代线）ICLR 2028 投稿（预计 ~2027/9 底，取舍见 §8.11） | A4、A6、A8、A10 完成；真機安全協議通過；unseen-task 軸 TTA 增益 ≥10pt |
 | M11 | 真機第二輪（LocoMan 真機子集 + SONIC 五任務 + 可樂入桶類）；**GR00T 2 权重/授權复查**（若已发布且授權允許→补跑 Turbo 基線） | §8.6 目标达成度报告；T7 干擾任務协议落地 |
-| M12 | LocoMan-All 补跑（若排行榜发布）；论文撰写与开源（代码、checkpoint、任务套件、data manifest）；**RSS 2028 Stage 1 投稿（预计 ~2027/12，主链第二站，§8.11）** | 完整系统故事（仿真 720 trials＋真機＋A1–A13＋排行榜）成稿；LocoMan-Base/All 排行榜提交 |
+| M12 | LocoMan-All 补跑（若排行榜发布）；论文撰写与开源（代码、checkpoint、任务套件、data manifest）；**RSS 2028 Stage 1 投稿（预计 ~2027/12，主链第二站，§8.11）** | 完整系统故事（仿真 720 trials＋真機＋A1–A15＋排行榜）成稿；LocoMan-Base/All 排行榜提交 |
 
 **算力預算**：Stage B/C 各需 8×A100/H100 級 ×1–2 週（凍結 encoder，只训 predictor/頭，対 SONIC 的 21k GPU 小時轻一个量級）；仿真评测（720 trials × 多方法 × 多 ablation）以 Isaac Sim+MuJoCo 集群排程；真機端 Jetson Thor（G1 可選配）或工作站 RTX 5090。
 
@@ -1066,6 +1386,7 @@ R1–R4 是**量化、免人类、无重建**的主审计——直接回答提�
 4. **评测贡献（v0.2 强化）**：**首个在 LocoMan 统一基准上对 latent 规划路线 vs 视频生成 WAM 路线的系统性同基准比较**（等数据 Track A / declared 預訓練 Track B 双軌、720 trials、K-shot 协议、data manifest），加 T7 干擾任務与除錯协议；目标：Overall 超越現記分 SOTA（WB-WAM 62.95%）【目标】。v0.8 加 **SVP subgoal latent 有效性驗證协议（§8.13）**——「生成目標」路線的首个系統性驗證机器（manifold 隶属/demo 匹配/goal-following success/能量-現實校準/负对照判別力/指標自對抗紀律），填補 V-JEPA 2-AC（人工 goal）、π0.7（生成即用）、WB-WAM（無目標）均未处理的驗證空白。
 5. **负结果风险声明**：若 H1 不成立（latent 规划在全身任务上显著劣于影片 WAM），我们的能量/延遲/除錯数据本身就是有价值的路线对比证据。
 6. **方法論嚴謹性贡献（v0.5）**：Claim–Evidence Matrix＋预注册＋双标准统计协议＋threats-to-validity 预写（§8.9–8.12）——负结果、降级路徑与比较公平性局限全部可报告、可验证，直接对应 RSS「self-contained、expert 可验证 central claims」的要求；「findings → recipe」小节（§8.10）使 ablation 本身成为社区可用知识。v0.9 加 **Stage V 有效性 Hard Gate（§8.14）**——「验证生成目标有效」定为第一实验阶段、不过则全线暂停（提案人要求），含波次设计、预注册门槛与失败决策树；提案人的 decode-to-image 审计点子 formalize（加 decoder 验证、NN 交叉检查、负对照、sim-render 升级）。
+7. **三个能力目標預注册实验体系（v0.15）**：第一份機器人域 JEPA scaling study（RQ1：latents 快取＋predictor 网格＋power-law 拟合/外推验证）＋L4 多模態受控消融（RQ2/A15：交互項超加性判据＋護欄套件）＋人形 composition held-out 協議（RQ3：L0–L5 分层＋LGF 三臂＋gate 校准曲線）——分层判据、預寫負結果路徑、證據質量紀律（Wilson CI＋显式資料邊界）全部預注册（§8.15）。
 
 ---
 
@@ -1095,6 +1416,7 @@ R1–R4 是**量化、免人类、无重建**的主审计——直接回答提�
 | **System 2 组成澄清**（v0.12，提案人问「System 2 是 LLM 吗？latent code 怎么产生？」） | §4.8 澄清框：三组件＋文字介面、五步产生流程、三替代方案对比（投影头/像素生成/检索）、一句话版 |
 | **LGF ≠ J1 flow 策略頭澄清**（v0.13，提案人问「System 1 是什麼？LGF 跟 System 1 好像一樣？」） | §4.4 澄清框：同一数学不同層/分佈/消費者对比表、J1 四步混合規劃器（flow 頭只是提案、靈魂是 latent 後果驗證）、完整數據流鏈、一句话版 |
 | **自適應雙速規劃器**（v0.14，提案人问「我們一定要候選動作嗎？GR00T N1.7 直接推論 trajectories」） | §4.4 重写（快路徑＋升速路徑＋四類触發訊號＋兩個為什麼）、§4.9 延遲表（快/升速雙路徑）、§5.4（自適應 gate＋期望复杂度 ~1/5）、三速表 J1 列、A2 四臂、H4、W2、§9 N2 重定位（signal-gated 自適應算力分配）、v0.13 框 v0.14 修訂註 |
+| **三个能力目標要用实验做到**（v0.15，提案人指令 2026-12-24：「我剛剛跟你說的問題都是我們要做實驗驗證有沒有用，我希望要做到以上我剛剛說的能力」） | §8.15（RQ1 scaling／RQ2 多模態相互促進／RQ3 zero-shot，預注册判据）＋IMPLEMENTATION_PLAN Phase 12（P12.1–P12.9：基建 F1–F4＋RQ 基建） |
 
 ---
 
@@ -1141,3 +1463,12 @@ R1–R4 是**量化、免人类、无重建**的主审计——直接回答提�
 ---
 
 *提案人：（署名）｜技術整理：Jarvis｜本文件中所有前期工作数据均来自公开论文/官方页面（见 survey 与 §14；开源状态查证日期 2026-12-22）；标注【目标】的指标为提案设定值、标注【设计依据】的命题为推理而非定理，均非既有结果。*
+
+**三个能力目標：scaling／多模態／zero-shot 證據（v0.15 新增）**
+- LeVJEPA scaling laws：arXiv:2612.06223 [極新——camera-ready 前複核 v-number]（encoder 5.5M–1.01B/~170K h 影片；compute-optimal 模型重/資料輕：ℓ*∝C^-0.176、N*∝C^0.699）
+- JEPA Dots（雙 latent 分離、語言污染動力學、76.0→84.9）：arXiv:2611.24062 [極新]
+- embodied pre-training power law（894M 外推验证）：arXiv:2411.04434（ICML 2025）；TD-MPC2：arXiv:2310.16828；模仿學習「多樣性 > demo 數」：arXiv:2410.18647
+- collapse×規模：arXiv:2209.15007、arXiv:2110.09348；CLIP 瓶頸效應：arXiv:2212.07143；視覺品質≠控制成功（World-in-World）：arXiv:2510.18135
+- 多模態統一/侵蝕：CLIPred（PMLR v322, UniReps 2025）；Knowledge Insulation：arXiv:2505.23705（NeurIPS 2025）；INT-ACT：arXiv:2506.09930；modality collapse：PMLR v267（ICML 2025）；WorldVLA：arXiv:2506.21539；Magma：arXiv:2502.13130；LUMOS：arXiv:2503.10370；CLIP-RT：arXiv:2411.00508
+- zero-shot/組合泛化：RT-2：arXiv:2307.15818（CoRL 2023）；SayCan：arXiv:2204.01691；π0.7：arXiv:2604.15483；Executable but Not Composable：arXiv:2612.30380 [極新]；COIN：arXiv:2604.16886；LIBERO-PRO：arXiv:2510.03827；RoboCombine：arXiv:2610.15425
+- 證據質量：轉移學習普查（232 篇/8.1% 報離散度/0 複現）：arXiv:2611.35605；full-stack transfer 立場：arXiv:2602.22001
