@@ -227,6 +227,25 @@
 - [~] **P11.5（E3）** GPU1 真實 pilot：**Stage S 真實完成**（20 eps→108 segments、encoder_mock=False、**VLM 命名 108/108 成功 0 失敗**、QC 表 20 條待人工 κ≥0.7 覆核）；**Stage C 真實完成**（741 steps/3 epochs/312s：total 10.97→8.53→8.29、pred 8.84→7.30、fm 0.255→0.046、feas 0.154→0.0085——全_components 下降；g1 dims 自動路由；best/last.pt 819MB）；門檻校準 → **R6 預注册鎖定**進行中（**R7 已落地**：eval/calibration.py＋run_calibration.py＋13 tests 全綠、本機 mock 跑通含 human-review checklist——server 實測待 push）
 - [ ] **P11.6（E4）** 評測：LocoMan harness 720 trials（真實 policy 組裝；real sim dynamics 視 Isaac Sim 搭建情況）
 
+### Phase 12：三個研究能力目標（2026-12-24 使用者指示：實驗驗證並做到）｜依賴：P11、P10
+
+> 指令原文：「我剛剛跟你說的問題都是我們要做實驗驗證有沒有用，我希望要做到以上我剛剛說的能力」。
+> 三能力：**RQ1** scaling law 在 JEPA 中行不行（行為何行/不行為何不行，都要有依據）／
+> **RQ2** 視覺、語言、動作為否能在同一 latent space 相互促進學習／
+> **RQ3** 通過語言理解從未訓練過的任務並在物理世界中完成它。
+> 證據基礎：outputs/research_directions_integration_2026-12.md＋三份調研報告（deleg_304bf059 transcripts；A：outputs/jepa_scaling_law_research_2026-12.md）。
+> 優先級默认：基建 F1–F4 共享並行；RQ 臂次序 RQ3→RQ2→RQ1（建議，使用者未反駁）。
+
+- [ ] **P12.1** v0.15 扩展章節草案「研究問題與預注册實驗：三个能力目標」——**R8 agent**（deleg_2b663b89）起草至 outputs/proposal_v015_rq_chapter_draft.md；parent 審→併入 proposal＋abstract/intro 更新＋A15 YAML
+- [ ] **P12.2（F1）** Stage S 全量 bank：36-task benchmark 子集（task_index 過濾選集——需小扩展；episodes 多於 pilot 的 20 eps；VLM 命名＋QC κ≥0.7 覆核）——RQ2/RQ3 共用基建
+- [ ] **P12.3（F2）** Stage C 完整訓練：36-task 子集、正式排程（非 3-epoch pilot；較長排程＋多 seeds）——RQ2/RQ3 共用基建
+- [ ] **P12.4（F3）** Policy assembly adapter：build_policy("jaguar") 三層 stack＋checkpoint 接線→run_eval_locoman 可跑（＝P11.6 前置；README adapter point #4）
+- [ ] **P12.5（F4）** 校準 pass-2：λ/μ/ν 敏感度（需工具扩展——energy weights 現以 bundle snapshot 為準、--set 盖不掉）＋≥3 seeds 重跑→**R6 預注册鎖定**（數值寫進 README＋timestamp）
+- [ ] **P12.6（RQ2 基建）** A15 因子消融：configs/ablations.yaml 扩展＋文字監督 on/off（λ_txt∈{0,0.1,0.3,1.0}）＋action conditioning on/off（＋F2b predictor 含/不含文字）＋MP1/MP2/MP3 交互指標＋護欄套件（語言侵蝕 probes／污染檢查／modality gap／D-AUC≤0.65／mode coverage）
+- [ ] **P12.7（RQ3 基建）** L0–L5 held-out 協議：36 訓練／85 held-out 分層抽樣＋LGF zero-shot 三臂（主臂文字鏈→latent goals／fallback 檢索鏈／coaching 對照）＋SVP-as-filter（A14）＋gate 校准曲線（gate 當預測器、分層報告）＋Wilson 區間＋Track A 同 split 基線重跑
+- [ ] **P12.8（RQ1 基建）** latents 預計算快取（6.5TB 足够）＋predictor scaling 网格（主軸 10M–500M；horizon K=1/4/8/16、資料 10/30/100%、ensemble 2/4/8 軸）＋power-law fitting 方法論（照 2411.04434/2612.06223）＋指標（Stage C loss／linear probe／SVP／collapse AUC／36-task SR vs WB-WAM 62.95%）
+- [ ] **P12.9** 基線同 split 重跑資源評估（WB-WAM／GR00T N1.7／π0.5 on 36-task Track A；閉源只報官方數字並注不可比；policy–controller 兼容性對照 ScaleBFM——N10 62.95→21.31 崩塌警告）
+
 ## 4. 執行順序與依賴圖
 
 ```
@@ -265,3 +284,4 @@ P0 骨架
 - **2026-12-24 (13)**：**使用者提出三大研究方向（探索階段）**：(1) scaling law 在 JEPA 中行不行——行則為何行、不行則為何不行，都要有依據；(2) JEPA 多模態統一——視覺、語言、動作為否能在同一 latent space 相互促進學習；(3) 通過語言理解從未訓練過的任務並在物理世界中完成（zero-shot language→action）。**派遣 3 個研究 sub-agent parallel**（A：JEPA scaling law 證據survey／B：多模態統一 latent space 證據survey／C：zero-shot 語言→物體動作證據survey），證據回來後 parent 綜合（可行性判定＋依據表＋JAGUAR 實驗設計），再決 proposal v0.15 扩展。校準 pilot 同 turn 於 server GPU1 啟動（200 held-out 視窗）。三方向交織假設：scaling 決定表徵能力上限、多模態統一訓練配方、zero-shot 係能力展现——待證據檢證。
 - **2026-12-24 (14)**：**三方向證據調研完成＋綜合（deleg_304bf059、3 agents ~6min；parent 獨立複核兩篇關鍵新論文 ✓）**。判定：**方向一「行但分層」**——表徵/預測 loss 層已實證（**LeVJEPA scaling laws arXiv:2612.06223（2026-12-03）：encoder 5.5M–1.01B/~170K h 影片、compute-optimal 偏模型重資料輕 ℓ*∝C^-0.176/N*∝C^0.699 vs Chinchilla 0.5/0.5**；V-JEPA 2 300M→1B +1.5pp；TD-MPC2 log-linear 未飽和；embodied power law 2411.04434 894M 外推）；機器人閉環層僅間接外推（**StageWAM 2608.10780 凍結 V-JEPA2＋可訓練 predictor RoboTwin 90.25% 結構同構**；World-in-World 警告視覺品質≠控制）。LeVJEPA 係數能否遷移人形域＝我們的 scaling study novelty（predictor 10M–500M 主軸、~400–700 GPU-h、4–6 週）。**方向二「部分證據」**——L0–L4 光譜：視覺+語言堅實（ImageBind 系但 modality gap≠完全對齐）、視覺+動作 midway-strong（V-JEPA 2-AC 62h→zero-shot P&P 65–80%、LAPA、GR00T +4–9pt；但 action→表徵品質無受控消融）、語言+動作連續 latent 稀薄（WorldVLA 動作 token SR -10~50%、JEPA Dots 污染→雙 latent 分離 76.0→84.9、KI 梯度干擾 language following 崩/π0 需 7.5×步、modality collapse m(m-1)）；**L4 統一連續 latent＋JEPA joint objective＝空白＝JAGUAR 機會**；A15 因子消融設計（MP1/MP2/MP3 交互項超加性判据＋護欄套件）。**方向三「分層判定」**——unseen object/environment 已證（real：RT-2 3×、π0.5 新 home 94-95%、V-JEPA 2-AC 新 lab）；短時程部分證（π0.7 out-of-box＋coaching）；**composition/長時程未證**（LocoMan U5–U8 ≤5%、COIN 0–6.5%、RoboCombine 7.7%、PlanMix 9.2%、LIBERO-PRO 擾動崩 0.0%）；**人形+unseen task+語言+real＝零證據＝gap**；組合失敗根因＝無顯式子目標邊界監督（**強支撐 JAGUAR sub-task 文字鏈＋latent goals＋閘門路線**）；證據質量普查（232 篇/8.1% 報離散度/0 複現）→協議需 Wilson 區間＋顯式資料邊界＋同 split 重跑基線。綜合檔：outputs/research_directions_integration_2026-12.md（完整報告：delegation transcripts task-0/1/2.log＋A outputs/jepa_scaling_law_research_2026-12.md）。**待使用者決定 v0.15 形式**：(a) 重構／(b) 扩展章節（建議）／(c) companion roadmap；優先級建議 RQ3→RQ2→RQ1。誠實注意：π0.7 82.1%/47.3% 轉引未核到原文 [uncertain]；極新論文引用前核 v-number。
 - **2026-12-24 (12)**：**E3 Stage C 真實 pilot 完成＋校準 pilot 啟動**。Stage C（GPU1、真實 8000 samples/21 eps、真 V-JEPA GPU encode）：741 steps/3 epochs、312s；total loss 10.97→8.53→8.29（pred 8.84→7.30、gauss 1.72→0.94、fm 0.255→0.046、feas 0.154→0.0085、proprio 9e-4→5e-5）——全 components 下降；n_anchors=7880；n_params：predictor 33.8M／flow 36.4M／proprio_encoder 156K（**g1 43-joint 輸入 ✓ mode-aware 路由生效**）；best/last.pt 819MB（含 optimizer state）；lr cosine 1e-4→4.5e-10 完整走完。誠實註記：pred 絕對值仍高（3-epoch 短 pilot，非收斂聲稱）；gauss 項 0.94 未歸零；report 過時 "Risk R3 pending" 標籤已修（R3 resolved）。**R7 agent 派遣**：`eval/calibration.py`＋`scripts/run_calibration.py`＋tests——bundle checkpoint 組裝 J1 stack（config-first 鏡像 stage_c._build_models）＋held-out 真實窗口訊號收集（energy/feasibility/ensemble variance，§5.1 位置呼叫序）＋分位數分佈（p10-99）＋閾值提案（[proposed] 待人工審——**不自動鎖定**，R6 lock 是 parent/human 步驟）；mock mode 本機可測（torch-gated）、server 實測由 parent 跑。
+- **2026-12-24 (15)**：**使用者指令：三方向要用實驗驗證並做到能力**（原文：「我剛剛跟你說的問題都是我們要做實驗驗證有沒有用，我希望要做到以上我剛剛說的能力」）。回應：**Phase 12 建立**（RQ1 scaling laws／RQ2 多模態相互促進／RQ3 zero-shot language→action 三能力目標；基建 F1 全量 bank／F2 完整訓練／F3 policy assembly adapter／F4 校準 pass-2→R6 鎖定；RQ 基建 P12.6–12.8；Track A 基線 P12.9）。**R8 agent 派遣**（deleg_2b663b89）：v0.15 扩展章節草案（RQ1–3＋預注册實驗，outputs/proposal_v015_rq_chapter_draft.md，parent 審後併入 proposal）。優先級默认：基建共享並行、RQ 臂次序 RQ3→RQ2→RQ1。另：確認實際未 push 僅 0de77b1（先前「4 commits」說法有誤——97ab235/4eb6d66/169476f 已含於 254a351 push）。
