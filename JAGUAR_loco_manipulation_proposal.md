@@ -3,7 +3,7 @@
 
 版本：v0.15｜日期：2026-12-24｜基礎：`humanoid_loco_manipulation_survey_2026.html`（同日整理）｜產物路徑：~/JAGUAR/
 
-**v0.15 更新日誌**（提案人指令 2026-12-24：「我剛剛跟你說的問題都是我們要做實驗驗證有沒有用，我希望要做到以上我剛剛說的能力」）：三个研究方向从文獻調研判定升级為**預注册实验的能力目標**——新增 **§8.15 研究問題與預注册實驗：三个能力目標**：RQ1 JEPA scaling law（latents 快取＋predictor 10M–500M 主軸网格＋power-law 拟合與外推驗證、檢驗 LeVJEPA 係數迁移、~400–700 GPU-hours）；RQ2 視覺/語言/動作同一 latent space 相互促進（A15 λ_txt×action-conditioning 因子消融＋護欄套件＋交互項超加性判据、填補 L4「統一連續 latent＋JEPA 式 joint objective」空白）；RQ3 zero-shot language→action（36-train/85 held-out L0–L5 分层協議＋LGF 三臂＋SVP-as-filter＋gate 校准曲線、L3 composition >20% real＝領域貢獻目標）。證據基礎：outputs/research_directions_integration_2026-12.md＋三份調研報告（deleg_304bf059；關鍵論文 2612.06223/2608.10780 已 parent 複核）；所有數字錨定證據、[uncertain]/[極新] 標注、負結果路徑預寫。交叉更新：§0 能力目標段、§8.7 A15 行（A1–A15）、§8.9 矩陣 RQ 三行、§8.11 預注册範圍、§10 風險行、§11 時程、§12 貢獻第 7 條、§13 追溯、§14 参考文献。對應 IMPLEMENTATION_PLAN Phase 12（P12.1–P12.9）。
+**v0.15 更新日誌**（提案人指令 2026-12-24：「我剛剛跟你說的問題都是我們要做實驗驗證有沒有用，我希望要做到以上我剛剛說的能力」）：三个研究方向从文獻調研判定升级為**預注册实验的能力目標**——新增 **§8.15 研究問題與預注册實驗：三个能力目標**：RQ1 JEPA scaling law（latents 快取＋predictor 10M–500M 主軸网格＋power-law 拟合與外推驗證、檢驗 LeVJEPA 係數迁移、~400–700 GPU-hours）；RQ2 視覺/語言/動作同一 latent space 相互促進（A15 λ_txt×action-conditioning 因子消融＋護欄套件＋交互項超加性判据、填補 L4「統一連續 latent＋JEPA 式 joint objective」空白）；RQ3 zero-shot language→action（36-train/85 held-out L0–L5 分层協議＋LGF 三臂＋SVP-as-filter＋gate 校准曲線、L3 composition >20% real＝領域貢獻目標）。證據基礎：outputs/research_directions_integration_2026-12.md＋三份調研報告（deleg_304bf059；關鍵論文 2612.06223/2608.10780 已 parent 複核）；所有數字錨定證據、[uncertain]/[極新] 標注、負結果路徑預寫。交叉更新：§0 能力目標段、§8.7 A15 行（A1–A15）、§8.9 矩陣 RQ 三行、§8.11 預注册範圍、§10 風險行、§11 時程、§12 貢獻第 7 條、§13 追溯、§14 参考文献。對應 IMPLEMENTATION_PLAN Phase 12（P12.1–P12.9）。**（同日修訂）**依提案人指令「Scaling不只是模型大小還有不同的dataset以及data的量」，§8.15.1 扩展為**多维 scaling**：資料量（絕對單位＋任務數/demos-per-task 兩線）與資料來源/dataset 軸（D1 IsaacSim／D2 MuJoCo／D3 人類影片／D4 cross-embodiment）升為共同主軸；刻面 2 扩為 cross-dataset 系数迁移（universal vs domain-specific）；新增刻面 4＋判据 4（資料效率分解：量 vs 多樣性）；預算更新 ~650–1150 GPU-hours【估計】、時程 ~6–9 週。
 
 **v0.14 更新日誌**（提案人提問「我們一定要候選動作嗎？GR00T N1.7 的 System 1 看起來是直接推論未來 action trajectories」）：查證確認 GR00T N1（N1.7 沿用同機制）S1 = DiT＋flow matching、K=4 Euler 步直接推論 H=16 chunk（63.9ms/chunk@L40）、無候選池無驗證無搜尋——提案人讀法正確。v0.13 的 always-on generate-and-test 有兩個真實問題：(a) 每個週期 32 候選 rollout 對簡單階段是算力浪費；(b) 與雙过程理論「System 1 預設快而儉」矛盾。故 §4.4 改為**自適應雙速規劃器**：預設快路徑＝flow 頭直接推論＋單一 latent 後果速查（~40–60ms，貼近 GR00T 量級）；升速路徑＝候選搜尋＋CEM（風險/能量/包絡/contact-rich 四類訊號觸發，<100ms）。「透過 latents 看後果」Requirement 兩條路徑都保留。§4.9 延遲表、§5.4 數學（自適應 gate＋期望复杂度 ~1/5）、三速表、A2（改四臂）、H4、W2、§9 N2 重定位（signal-gated 自适应算力分配）、v0.13 框修訂註同步更新。
 
@@ -798,7 +798,7 @@ RSS 2026 CFP 明文要求主論文「self-contained，含 expert 验证 central 
 | **N1–N8** | Novelty | A1–A15＋Stage E 真機对比（对应见 §9 表「验证」列） | 各条预注册判据（§8.7） | §9 表每条已写降级路徑 |
 | **系统目标**：LocoMan Overall ≥68% 等 | 目标 | §8.1–8.2 协议（720 trials、双 split） | §8.2 类别目标 | 按负结果如实报告（§12.5）；贡献转向「recipe＋数据集＋ablation 证据」 |
 | **路线对比主张**：latent ≥ 视频 WAM（同预算） | 比较主张 | A1/A2＋同 harness 重跑（WB-WAM 等）＋§8.8 | 同 harness 下 Overall 不劣于 WB-WAM 且延遲/算力优 | 改写为「特定预算下的互补结论」（诚实负结果） |
-| **RQ1 JEPA scaling laws（機器人域）**（v0.15 新增） | 能力目標（預注册，§8.15.1） | latents 快取＋predictor 10M–500M 主軸网格＋encoder/K/資料/ensemble 軸；fit 照 2411.04434/2612.06223 | power-law R²【目標：pilot 後鎖定】＋外推验证落區間；N*/T* vs LeVJEPA 0.699/0.342 | law 不成立/係數不迁移/SR 脱钩 → 邊界負結果（填補 [gap]：JEPA 機器人失敗案例系統研究無公開論文） |
+| **RQ1 JEPA scaling laws（機器人域）**（v0.15 新增） | 能力目標（預注册，§8.15.1） | latents 快取＋**多维网格：predictor 10M–500M（共同主軸①）× 資料量＋dataset 軸 D1–D4（共同主軸②：IsaacSim/MuJoCo/人類影片/cross-embodiment）**＋encoder/K/ensemble 軸；fit 照 2411.04434/2612.06223 | power-law R²【目標：pilot 後鎖定】＋外推验证落區間；N*/T* vs LeVJEPA 0.699/0.342；cross-dataset 指數一致性（CI 一致→universal law／不一致→domain-specific）【目標】；刻面 4 多樣性≥數量【目標】 | law 不成立/係數不迁移/SR 脱钩/各 dataset 指數不一致 → 邊界負結果（填補 [gap]：JEPA 機器人失敗案例系統研究無公開論文） |
 | **RQ2 多模態相互促進（L4 空白）**（v0.15 新增） | 能力目標（預注册，§8.15.2） | A15 因子消融（λ_txt×action conditioning＋F2b）＋護欄套件 | 交互項 I（DiD）95% CI 不跨 0 且 >0【目標】；MP1/MP2 Δ>0；護欄過線 | I CI 跨 0 → 「無干擾/單向受益」；F2b 差 → 复现污染、强化文字放 LGF/RAG-2 設計 |
 | **RQ3 zero-shot language→action（人形 composition）**（v0.15 新增） | 能力目標（預注册，§8.15.3） | 36-train/85 held-out L0–L5 分层＋LGF 三臂＋SVP-as-filter（A14）＋gate 校准曲線＋Track A 同 split 基線 | L3 composition >20% real【目標】；主臂≥fallback【目標】；A14 (b)≥(a)【目標】 | L3–L5 全崩 → 能力邊界負結果＋根因歸因；检索臂胜 → N1 降級 |
 
@@ -1024,22 +1024,31 @@ R1–R4 是**量化、免人类、无重建**的主审计——直接回答提�
 三者复用既有基建（Stage S reference bank、Stage C predictor 訓練、§8.13 SVP、§8.14 Stage V gate、
 §8.7 ablation 協議、LocoMan harness），不新建平行系統。**執行優先級【估計，資源現實】**：
 RQ3 held-out 協議先行（最便宜——harness/bank/VLM 命名已就緒、novelty gap 最強：人形 composition ≤5% 未證）
-→ RQ2 因子消融（中等成本、L4 空白）→ RQ1 scaling study（400–700 GPU-hours＋latents 快取基建、週級）。
+→ RQ2 因子消融（中等成本、L4 空白）→ RQ1 scaling study（**多维**：模型×資料量×資料來源/dataset；主网格 400–700＋dataset 軸 ~250–450 GPU-hours【估計】、週級）。
 此次序对应 IMPLEMENTATION_PLAN Phase 12（P12.6–P12.8）的 RQ 臂次序建議。
 
 #### 8.15.1 RQ1：JEPA 的 scaling law 行不行？
 
 **（a）能力目標（「做到」的分层定义）**
 
-「行」不是单一命题，拆成三个可验收刻面（facets）：
+「行」不是单一命题——scaling 是**多维**的：模型大小只是其中一轴（提案人指令 2026-12-24：
+「Scaling不只是模型大小還有不同的dataset以及data的量」）。拆成四个可验收刻面（facets）：
 
-1. **刻面 1——power-law 成立**：在机器人域（action-conditioned、人形 loco-manipulation latents）上，
-   Stage C predictor 的 loss 對 (模型規模 N, 資料量 D, 算力 C) 是否存在可拟合的 power law；
-   验收＝拟合 R² 与 MAPE 达报告标准＋**外推验证**（用小規模网格拟合、预测大規模档位，实测落在预测区间内）。
-2. **刻面 2——系数可迁移**：LeVJEPA（arXiv:2612.06223 [極新——camera-ready 前复核 v-number]）的
-   compute-optimal 系数（模型重、資料輕）在人形域是否复现或系统性偏离——偏离本身即是结果。
+1. **刻面 1——power-law 成立（多维）**：在机器人域（action-conditioned、人形 loco-manipulation
+   latents）上，Stage C predictor 的 loss 對 (模型規模 N, 資料量 D_qty, 資料來源/多樣性 D_src,
+   預測 horizon K, ensemble M, 算力 C) 是否存在可拟合的 power law；**模型規模與資料（量＋來源）
+   為共同主軸**，非只有 N。验收＝拟合 R² 与 MAPE 达报告标准＋**外推验证**（用小規模网格拟合、
+   预测大規模档位，实测落在预测区间内）。
+2. **刻面 2——系数可迁移（跨域＋跨 dataset）**：两个迁移问题——(i) LeVJEPA
+   （arXiv:2612.06223 [極新——camera-ready 前复核 v-number]）的 compute-optimal 系数（模型重、
+   資料輕）在人形域是否复现或系统性偏离；(ii) **cross-dataset**：不同 dataset（模拟器域
+   IsaacSim vs MuJoCo、合成 vs 人類影片、embodiment）拟合出的 law 指数是否一致（universal
+   law）还是 domain-specific 系数——偏离/不一致本身即是结果。
 3. **刻面 3——閉環傳導**：predictor 規模增益是否传导到 36-task 成功率（对照 Track A 同 split
    重跑的 WB-WAM 基線；現記分 SOTA 62.95% 是全 121 任務协议的參考線、**不可直接互比**，§8.2 誠實備註）。
+4. **刻面 4——資料效率分解（量 vs 多樣性）**：固定 demo 預算下，任務/環境/物體多樣性與原始
+   數量的邊際報酬分解（2410.18647 协议）——回答「資料量」該以什麼單位計
+   （demos？tasks？environments？hours？），並檢驗「多樣性 > demo 數量」在人形域是否成立。
 
 **（b）为什么行／为何不行（机制分析，证据锚定）**
 
@@ -1083,14 +1092,17 @@ RQ3 held-out 協議先行（最便宜——harness/bank/VLM 命名已就緒、no
 
 | 軸 | 档位 | 依据 |
 |---|---|---|
-| **predictor 規模（主軸）** | ~10M/50M/150M/300M/500M 五檔；兩階段協議：先固定資料與步數測 L(N,D)、再固定 FLOPs 重跑拟合 compute-optimal | 2612.06223 兩條 law 設計；2411.04434 Frontier/Parametric fit 方法 |
+| **predictor 規模（共同主軸①：模型維）** | ~10M/50M/150M/300M/500M 五檔；兩階段協議：先固定資料與步數測 L(N,D)、再固定 FLOPs 重跑拟合 compute-optimal | 2612.06223 兩條 law 設計；2411.04434 Frontier/Parametric fit 方法 |
+| **資料量 D_qty（共同主軸②：資料維）** | 10%/30%/100% 三檔，**同時記錄絕對單位**（episodes/frames/hours——「量」的單位本身是刻面 4 的受試物）；**任務數 vs 每任務 demos 兩條線都掃** | arXiv:2410.18647：環境/物體多樣性 > demo 數量（多樣化 env-object pairs → 新場景 ~90%） |
+| **資料來源/dataset 軸 D_src（v0.15 修訂新增，提案人指令）** | **D1** LocoMan-IsaacSim（主——現有基建）；**D2** LocoMan-MuJoCo（`sonic_six_mujoco_left`：4,549 eps/2.57M frames/35 tasks/50fps——同任務套件隔离模拟器/域 shift；**schema 已查證（2026-12-24 parent curl 實測）**：state 43-dim 切片／eef_state／video key `observation.images.head_camera_left`／LeRobot v2.1 佈局與 isaacsim_left 完全一致 → R6 adapter 直接复用；parquet 欄位與影片解碼實測下載後跟進）；**D3**＋人類影片（Human-1M-100K，經 Stage B——A8 共享基建；資料來源 shift，無 proprio/action → latent action proxy）；**D4** cross-embodiment（DROID/OXE 子集——stretch：需 mapping layer，誠實标注） | 跨 dataset 系数迁移（刻面 2）；RT-X 正遷移（+50%/3×）與 World-in-World 域警告都指向「dataset 是 scaling 維」 |
 | 凍結 encoder 規模 | V-JEPA 1 公開 checkpoint（ViT-L/16、ViT-H/14、ViT-g/16）＋V-JEPA 2 ViT-g，4 檔；測上游表徵品質是否改變 law 截距/指數 | I-JEPA Table 5、V-JEPA 2 ablation；注意 latents 維度不同→統一 projection-to-1024、projection 計入計算 |
 | 預測 horizon | K=1/4/8/16 幀 | H-JEPA 多時間尺度論證；2510.18135 可控性發現 |
-| 資料量 | 10%/30%/100%，**任務數 vs 每任務 demos 兩條線都掃** | arXiv:2410.18647：環境/物體多樣性 > demo 數量（多樣化 env-object pairs → 新場景 ~90%） |
 | ensemble M | 2/4/8；測風險能量校準隨規模的變化 | JAGUAR 特有（空間分解風險能量），無文獻先例→novelty；呼應 A3 |
 
 固定協議：同一 train/val/test 分割、同一 latents 快取、同一 optimizer/LR schedule、每配置 ≥3 seeds；
 C 軸＝predictor FLOPs（6ND 近似）＋實測 GPU-hours；36-task benchmark 用統一評估腳本盲測。
+**跨 dataset 協議**：per-dataset 各自 fit law → 系数對照矩陣（指數±CI）→ universal vs
+domain-specific 判定（判据 2）；dataset 軸网格可先跑縮档位版（3 sizes）控制成本【估計】。
 
 指標：Stage C loss（latent prediction MSE＋cosine）；linear probe（凍結 latents 任務探針，
 I-JEPA/CLIP 協議）；SVP/collapse AUC（奇异值譜/有效秩，2209.15007 協議）＋ensemble 分歧度；
@@ -1101,10 +1113,15 @@ I-JEPA/CLIP 協議）；SVP/collapse AUC（奇异值譜/有效秩，2209.15007 �
 - **判据 1（刻面 1）**：主軸网格 power-law 拟合 R²【目標：pilot 後鎖定；参考 2612.06223 報告 MAPE 0.66%
   作為「可拟合」的可达性参考，非我们门槛】；**外推验证**＝fit 於 10–150M 档位→預測 300/500M，
   实测 loss 落在预测区间【目標】。不成立→「機器人域 JEPA predictor 無 Kaplan 型 law」负结果如实报告。
-- **判据 2（刻面 2）**：报告我们拟合的 N*/T* 指數 vs LeVJEPA（0.699/0.342）vs Chinchilla（~0.5）——
-  結論三选一：复现／系统性偏离（给新系数）／不成立。三者都是可发表结果。
+- **判据 2（刻面 2，跨域＋跨 dataset）**：报告 **per-dataset**（IsaacSim/MuJoCo/人類影片混合）拟合的
+  N*/T* 指數 vs LeVJEPA（0.699/0.342）vs Chinchilla（~0.5）——結論三选一：复现／系统性偏离
+  （给新系数）／不成立；**cross-dataset 指數一致性检验**【目標】：各 dataset 指數在 CI 内一致→
+  「universal law」主張；不一致→ domain-specific 系数（誠實边界）。两者都是可发表结果。
 - **判据 3（刻面 3）**：規模→SR 传导曲线；若 loss 降但 SR 平（2510.18135 模式）→ honest 报告
   「表徵層 law 與閉環成功脱钩」，N 主张降级。
+- **判据 4（刻面 4，資料效率分解）**：固定 demo 預算下，多樣性优先資料構造（更多 tasks/
+  environments/objects）vs 數量优先（同任務更多 demos）的 SR/loss 邊際報酬曲線——多樣性优先
+  ≥ 數量优先【目標】；回答「資料量」該以什麼單位計。
 - **護欄**：collapse 曲面（有效秩/AUC vs 規模）每档必报；保留「encoder 微調（LoRA 級）vs 凍結」对照组
   ——若冻結 encoder 天花板壓制大 predictor（表徵好≠控制好用），规模决策重估。
 - **负结果纪律**：law 不成立/系数不迁移/collapse 在大規模出現——全部照实报告（§8.5 预注册纪律、§12.5）；
@@ -1113,9 +1130,13 @@ I-JEPA/CLIP 協議）；SVP/collapse AUC（奇异值譜/有效秩，2209.15007 �
 **（e）資源預算与時程**
 
 硬體：2×RTX PRO 6000 Blackwell（96GB），GPU1 實驗用。latents 預計算 ~2 GPU × 3–5 天
-[uncertain：取決於 LocoMan 實際幀數]；150M predictor、cached latents、batch 1024 → ~4–8 GPU-hours/run；
-主网格 5 sizes × 3 seeds × 2 協議 ≈ 90 runs ≈ **400–700 GPU-hours ≈ 2 台機器 1–2 週**；
-encoder 規模軸（4 檔 × 3 seeds，需重算 latents）額外 ~1–2 週。**總計 ~4–6 週可在現有硬體完成，無需集群。**
+[uncertain：取決於 LocoMan 實際幀數；**dataset 軸重算**：MuJoCo 2.57M frames ≈ 6.5× chunk-000
+→ ~2–4 GPU-days；人類影片（100k clips）經 Stage B IDM proxy]；150M predictor、cached latents、
+batch 1024 → ~4–8 GPU-hours/run；主网格 5 sizes × 3 seeds × 2 協議 ≈ 90 runs ≈ **400–700 GPU-hours**；
+dataset 軸（縮档位版：3 datasets × 3 sizes × 3 seeds × 2 資料檔 ≈ 54 runs）≈ **~250–450 GPU-hours
+【估計】**；encoder 規模軸（4 檔 × 3 seeds，需重算 latents）額外 ~1–2 週。
+**總計 ~650–1150 GPU-hours、~6–9 週可在現有硬體完成，無需集群**（成本控制杆：dataset 軸先縮
+檔位、判据 2 信号明确后再扩）。
 時程对应 §11：latents 快取基建可與 Stage A/B 並行（M2–4）；主网格在 Stage C 完整訓練（F2）後跑（M5–6 起）。
 瓶颈诚实：36-task 評估的機器時間可能比訓練更貴，需平行化排程。
 
@@ -1124,6 +1145,8 @@ encoder 規模軸（4 檔 × 3 seeds，需重算 latents）額外 ~1–2 週。*
 - 域遷移失敗（law 不成立）＝有意義的负结果，但论文叙事要从「我们发现 law」预备为「我们界定边界」。
 - 凍結 encoder 天花板：若 V-JEPA 2 latents 對 G1 本體動態編碼不足，scaled predictor 也救不了（LoRA 对照组分离原因）。
 - 2612.06223/2608.10780 極新且無獨立複現（呼應 2611.35605 普查教訓，見 §8.15.4）——引用前复核 v-number。
+- Dataset 軸特有：MuJoCo config schema drift（**已查證 2026-12-24**：`sonic_six_mujoco_left` modality.json/info.json 與 isaacsim_left 一致——state 43-dim/eef/video key/佈局相同；parquet 欄位與影片解碼實測下載後跟進）；人類影片無 proprio/action → latent action proxy 品質決定 D3 臂有效性
+  （A8 共享風險）；D4 mapping layer 工作量易低估——超出則 D4 降級為 future work。
 
 #### 8.15.2 RQ2：多模态统一——视觉、语言、动作在同一 latent space 相互促进
 
