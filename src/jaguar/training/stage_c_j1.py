@@ -172,7 +172,7 @@ class StageCParams:
     Attributes:
         mock: ``mock=True`` was requested for this run.
         synthetic: Effective data mode (mock OR ``data.synthetic``).
-        root: LocoMan dataset root (real mode; Risk R3 decode pending).
+        root: LocoMan dataset root (real mode; R3 schema verified — R6/W4).
         locoman_binary_hand: LocoMan protocol switch → action width 66 (§4.1).
         max_samples: Optional dataset cap (extension key ``data.max_samples``).
         image_h: Sample image height (``data.image_h``, default 376).
@@ -600,7 +600,8 @@ def assemble_stage_c_batch(
 
     Per anchor at frame ``t`` with effective horizon ``k`` (window order:
     stream index == dataset window index, i.e. the chunk at window ``t``
-    covers frames ``t .. t+chunk_len-1`` — real-data alignment is Risk R3).
+    covers frames ``t .. t+chunk_len-1`` — real-data alignment verified
+    against the release schema, R6/W4).
     Step-alignment convention: predictor step ``s`` (0-indexed) is conditioned
     on the state/action/feasibility at frame ``t+s`` and predicts the future
     at frame ``t+1+s`` (§5.2 recursion ``ŷ_{t+k+1}=P(sg(ŷ), a_{t+k})``).
@@ -944,8 +945,9 @@ class StageCJ1Trainer:
         """Encode ``(T, 3, H, W)`` uint8 frames to ``(T, P, d)`` float32 latents.
 
         The LocoMan frame is 672×376; the encoder expects a square
-        resolution — naive bilinear resize here (a real crop pipeline is a
-        server TODO). The encoder is frozen and run under ``no_grad``.
+        resolution — naive bilinear resize here (deviation documented in
+        ``vjepa_encoder._load_official``; a real crop pipeline remains a
+        TODO). The encoder is frozen and run under ``no_grad``.
 
         Args:
             encoder: Duck-typed encoder exposing ``.encode((B,3,H,W))``.
@@ -1309,7 +1311,8 @@ class StageCJ1Trainer:
             "encoder_mock": bool(self.encoder_mock),
             "label": MOCK_LABEL if is_mock else None,
             "data_source": (
-                "synthetic (MOCK)" if p.synthetic else "real (server TODO — Risk R3)"
+                "synthetic (MOCK)" if p.synthetic
+                else "real (LocoMan release — R3 schema verified R6/W4)"
             ),
             "n_anchors": n_anchors,
             "n_batches_per_epoch": len(stream),
