@@ -8,11 +8,35 @@ distributions plus **proposed** thresholds — every proposal is marked
 ``【proposed — pending review】`` and NOTHING is auto-locked (the R6
 pre-registration lock is a separate human-reviewed step).
 
+Pass-2 tooling (plan P12.5/F4) — additive flags, defaults keep R7 behaviour:
+
+- Energy-weights override: ``--set eval.calibration.energy_weights_override.lam=2.0``
+  (also ``.mu`` / ``.nu`` / ``.dist``; per-key). Precedence: **explicit
+  override > bundle metadata snapshot > config > default** — this closes the
+  pass-1 gap where the bundle-wins rule made ``--set models.energy.*``
+  ineffective. The report records which layer won each key
+  (``energy_weights_sources``).
+- ``--sweep-weights``: (λ, μ, ν) sensitivity sweep over the SAME collected
+  windows (default grid ``{0.5, 1.0, 2.0}³``; override with
+  ``--set eval.calibration.sweep_weights=0.5,1.0,2.0`` or a per-axis dict
+  ``--set eval.calibration.sweep_weights.mu=0.25,1.0``). Adds the
+  ``weight_sensitivity`` report section: per-group energy distribution
+  stats + discriminability (p95/p50 ratio, std/mean, tail mass above the
+  base-run τ_e p90 candidate and above the 【目標】 placeholder).
+- ``--window-stride N``: deterministic subsampling — keep every N-th
+  selected window (window-level stability approximation).
+- ``--bootstrap N``: window-level bootstrap of the proposed candidates
+  (N ≥ 2 resamples; the run ``--seed`` controls the resample RNG — the
+  §8.11 ≥3-seeds protocol's window-level approximation). Adds the
+  ``bootstrap_stability`` report section.
+
 Usage:
     # server (real): .venv-torch/bin/python scripts/run_calibration.py \
     #     --ckpt outputs/stage_c/best.pt --bank outputs/stage_s/reference_bank \
     #     --max-windows 200 --set data.root=/path/to/locoman \
     #     --set representation.weights_path=weights/vjepa2-vitl-fpc64-256
+    # server (pass-2): same + --sweep-weights --window-stride 2 --bootstrap 200
+    #     --set eval.calibration.energy_weights_override.lam=0.5
     # local (mock, no torch needed): .venv/bin/python scripts/run_calibration.py --mock
 """
 
@@ -49,6 +73,24 @@ def main() -> int:
         "--out", default=str(REPORT_REL),
         help="report destination (default: %(default)s, repo-root relative)",
     )
+    # -- pass-2 (P12.5/F4) additive flags --------------------------------
+    parser.add_argument(
+        "--sweep-weights", action="store_true",
+        help="(λ,μ,ν) sensitivity sweep on the same windows; grid via "
+             "--set eval.calibration.sweep_weights=... (default 0.5,1.0,2.0 "
+             "per axis). Adds the weight_sensitivity report section.",
+    )
+    parser.add_argument(
+        "--window-stride", type=int, default=1,
+        help="deterministic window subsampling: keep every N-th selected "
+             "window (default: %(default)s = all)",
+    )
+    parser.add_argument(
+        "--bootstrap", type=int, default=0,
+        help="window-level bootstrap resamples for the proposed candidates "
+             "(0=off, >=2; run --seed controls the resample RNG). Adds the "
+             "bootstrap_stability report section.",
+    )
     args = parser.parse_args()
     cfg = finalize_cfg(args)
 
@@ -72,6 +114,9 @@ def main() -> int:
         max_windows=int(args.max_windows),
         seed=seed,
         mock=bool(args.mock),
+        window_stride=int(args.window_stride),
+        sweep_weights=bool(args.sweep_weights),
+        n_boot=int(args.bootstrap),
     )
 
     out_path = Path(args.out)
@@ -91,6 +136,18 @@ def main() -> int:
         f"windows={report['n_windows']}  bank_refs={report['n_bank_refs']}  "
         f"dims={report['dims']}  held_out_trajectories={report['held_out_trajectories']}"
     )
+    print("-" * 72)
+    ew = report.get("energy_weights", {})
+    esrc = report.get("energy_weights_sources", {})
+    print(
+        "energy weights (resolved; 显式 override > bundle > config > default): "
+        + "  ".join(
+            f"{k}={ew.get(k)}[{esrc.get(k, '?')}]"
+            for k in ("lam", "mu", "nu", "dist")
+        )
+    )
+    if report.get("window_stride", 1) > 1:
+        print(f"window_stride={report['window_stride']} (deterministic subsampling)")
     print("-" * 72)
     print("signal distributions (held-out windows):")
     for name, entry in report["signals"].items():
@@ -128,6 +185,52 @@ def main() -> int:
         ph = prop.get("current_placeholder")
         ph_str = f"【目標】placeholder={ph}" if ph is not None else "no placeholder"
         print(f"  {gate:<34} [{prop['status']}]  candidates: {cand_str or '—'}  ({ph_str})")
+    # -- pass-2 摘要 sections ----------------------------------------------
+    ws = report.get("weight_sensitivity")
+    if ws:
+        def _fmt(v, spec=".4g"):
+            return format(v, spec) if isinstance(v, (int, float)) else "—"
+
+        print("-" * 72)
+        print(
+            f"WEIGHT SENSITIVITY sweep 【{ws['status']}】 (NOT locked) — "
+            f"{ws['n_groups']} groups on {ws['n_windows']} windows; "
+            f"grid lam={ws['grid']['lam']} mu={ws['grid']['mu']} nu={ws['grid']['nu']}"
+        )
+        print(f"  base τ_e p90 candidate={_fmt(ws['base_tau_e_p90_candidate'])}  "
+              f"【目標】placeholder tau_e={ws['placeholder_tau_e']}")
+        for g in ws["groups"]:
+            w = g["weights"]
+            d = g["discriminability"]
+            star = " *base*" if g.get("is_base_weights") else ""
+            qs = g["energy"]["quantiles"]
+            print(
+                f"  lam={w['lam']:<4g} mu={w['mu']:<4g} nu={w['nu']:<4g}{star:<7} "
+                f"mean={_fmt(g['energy']['mean'])}  p50={_fmt(qs['p50'])}  "
+                f"p95={_fmt(qs['p95'])}  p95/p50={_fmt(d['p95_p50_ratio'])}  "
+                f"std/mean={_fmt(d['std_over_mean'])}  "
+                f"tail>p90base={_fmt(d['tail_mass_above_base_tau_e_p90'], '.3f')}  "
+                f"tail>tau_e(1.0)={_fmt(d['tail_mass_above_placeholder_tau_e'], '.3f')}"
+            )
+        print(f"  note: {ws['note_nu_inert']}")
+    bs = report.get("bootstrap_stability")
+    if bs:
+        print("-" * 72)
+        print(
+            f"BOOTSTRAP STABILITY 【{bs['status']}】 (NOT locked) — "
+            f"{bs['n_boot']} resamples x {bs['n_windows']} windows (seed={bs['seed']})"
+        )
+        for name, entry in bs["candidates"].items():
+            if entry.get("mean") is None:
+                print(f"  {name:<12} — (no valid resample draws)")
+                continue
+            qs = entry.get("quantiles", {})
+            print(
+                f"  {name:<12} mean={entry['mean']:.4g}  std={_fmt(entry['std'])}  "
+                + "  ".join(f"{k}={v:.4g}" for k, v in qs.items() if v is not None)
+            )
+        print("  (window-level approximation of the §8.11 ≥3-seeds protocol — "
+              "does NOT replace multi-seed reruns)")
     print("-" * 72)
     print("human review checklist:")
     for item in report["human_review_checklist"]:

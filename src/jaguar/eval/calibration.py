@@ -50,12 +50,35 @@ images are fed through the same convention Stage C uses
 frozen encoder, ``no_grad``; mirrors ``StageCJ1Trainer._encode_images``).
 Memory is bounded by processing windows in chunks (default 32,
 ``eval.calibration_chunk_size`` extension key) — no full materialization.
+
+Pass-2 tooling (plan P12.5/F4) — additive only, the R7 API is untouched:
+
+- **Energy-weights override** — ``eval.calibration.energy_weights_override``
+  (``lam``/``mu``/``nu``/``dist``, per key) resolves
+  **explicit override > bundle metadata snapshot > config > default**
+  (:func:`resolve_energy_weights`). The bundle-wins rule (INTERFACES §6.2:
+  ``metadata["config"]`` is authoritative for the rebuilt stack) made
+  ``--set models.energy.*`` ineffective against the training-time snapshot —
+  the pass-1 tooling gap this layer closes.
+- **Weight-sensitivity sweep** — :func:`sweep_energy_weights` re-weights a
+  **single** collection pass over a (λ, μ, ν) grid (default ``{0.5, 1.0, 2.0}³``,
+  config ``eval.calibration.sweep_weights``) via component decomposition
+  (region / λ·mean(ens_var) / μ·Φ(feas) recovered analytically) and reports
+  per-group distribution + discriminability stats (p95/p50 ratio, std/mean,
+  tail mass above the base-run τ_e candidates). Everything is
+  ``proposed — pending review``; **nothing auto-locks** (the R6 lock stays a
+  human step).
+- **Stability options** — deterministic ``window_stride`` subsampling of the
+  seeded window selection and :func:`bootstrap_stability` (seeded,
+  window-level bootstrap of the proposed candidates), a window-level
+  approximation of the §8.11 ≥3-seeds protocol.
 """
 
 from __future__ import annotations
 
+import math
 import time
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -72,6 +95,10 @@ __all__ = [
     "collect_signals",
     "summarize",
     "run_calibration",
+    # pass-2 (P12.5/F4) — additive exports; the R7 API above is unchanged.
+    "resolve_energy_weights",
+    "sweep_energy_weights",
+    "bootstrap_stability",
 ]
 
 #: 誠實紀律（INTERFACES §0.5）：mock/synthetic 产出一律標記（与兄弟模块同字串）。
@@ -86,6 +113,18 @@ FEAS_NAMES = ("balance_margin", "envelope_shortfall", "tracking_error")
 #: gate 【目標】占位（INTERFACES §2 / configs/base.yaml）——仅作为对照写入
 #: 报告，供人工复核；本模块不读取也不修改 config 檔案。
 GATE_PLACEHOLDERS = {"tau_e": 1.0, "tau_v": 0.5, "tau_m": 0.1}
+
+#: Energy 項權重的默认层（INTERFACES §3 ``models.energy`` namespace；
+#: 【目標】占位 pending pilot calibration — proposal §8.11）。
+_ENERGY_WEIGHT_KEYS = ("lam", "mu", "nu", "dist")
+_ENERGY_WEIGHT_DEFAULTS = {"lam": 1.0, "mu": 1.0, "nu": 1.0, "dist": "l1"}
+
+#: pass-2 (P12.5/F4) 敏感度掃描：(lam, mu, nu) 三軸、每軸默认值，以及
+#: config 覆盖键 ``eval.calibration.sweep_weights``（list → 套用到三軸；
+#: dict → per-axis）。报告体积护栏：网格乘积上限。
+_SWEEP_AXES = ("lam", "mu", "nu")
+_SWEEP_GRID_DEFAULT = (0.5, 1.0, 2.0)
+_MAX_SWEEP_GROUPS = 1024
 
 _MISSING = object()
 
@@ -163,6 +202,195 @@ def _resolve_param(train_cfg: Any, cfg: Any, path: str, default: Any) -> Any:
     if value is not _MISSING:
         return value
     return default
+
+
+# ---------------------------------------------------------------------------
+# 純邏輯：energy 權重解析（pass-2, P12.5/F4）＋ sweep 網格 helper
+# ---------------------------------------------------------------------------
+
+
+def resolve_energy_weights(
+    cfg: Any, bundle_weights: Mapping[str, Any] | None = None
+) -> tuple[dict, dict]:
+    """Resolve the energy term weights ``lam``/``mu``/``nu``/``dist``.
+
+    Precedence per key (pass-2, P12.5/F4 — closes the pass-1 tooling gap
+    where the bundle-wins rule made ``--set models.energy.*`` ineffective):
+
+    1. **explicit override** — ``eval.calibration.energy_weights_override``
+       (mapping with any subset of ``lam``/``mu``/``nu``/``dist``);
+    2. **bundle metadata snapshot** — ``bundle_weights`` (the
+       ``models.energy`` sub-mapping of the checkpoint bundle's
+       ``metadata["config"]``, exposed by :func:`load_j1_stack` as
+       ``meta["bundle_energy_weights"]``; INTERFACES §6.2 config-first);
+    3. **caller config** — ``models.energy.<key>`` (INTERFACES §3);
+    4. **default** — :data:`_ENERGY_WEIGHT_DEFAULTS`（【目標】占位）.
+
+    Args:
+        cfg: Calibration config (``Config`` or nested mapping).
+        bundle_weights: Bundle-snapshot ``models.energy`` mapping (or None
+            — mock path / bundles without the namespace).
+
+    Returns:
+        ``(weights, sources)`` — ``weights`` maps each key to its resolved
+        value (``lam``/``mu``/``nu`` floats, ``dist`` str); ``sources`` maps
+        each key to the winning layer (``"override"`` / ``"bundle"`` /
+        ``"config"`` / ``"default"``) for honest reporting.
+
+    Raises:
+        ValueError: On unknown override keys, non-numeric weights, or a
+            ``dist`` outside ``DIST_OPTIONS``.
+    """
+    from jaguar.modeling.modeling_energy import DIST_OPTIONS
+
+    override = _cfg_get(cfg, "eval.calibration.energy_weights_override", None)
+    if override is not None and not isinstance(override, Mapping):
+        raise ValueError(
+            "eval.calibration.energy_weights_override must be a mapping "
+            "(lam/mu/nu/dist), got "
+            f"{type(override).__name__}"
+        )
+    override = dict(override) if override else {}
+    unknown = sorted(set(override) - set(_ENERGY_WEIGHT_KEYS))
+    if unknown:
+        raise ValueError(
+            f"eval.calibration.energy_weights_override has unknown key(s) "
+            f"{unknown} (allowed: {list(_ENERGY_WEIGHT_KEYS)})"
+        )
+    bundle = dict(bundle_weights) if isinstance(bundle_weights, Mapping) else {}
+
+    weights: dict = {}
+    sources: dict = {}
+    for key, default in _ENERGY_WEIGHT_DEFAULTS.items():
+        if key in override and override[key] is not None:
+            value, source = override[key], "override"
+        elif key in bundle and bundle[key] is not None:
+            value, source = bundle[key], "bundle"
+        else:
+            value = _cfg_get(cfg, f"models.energy.{key}", _MISSING)
+            if value is _MISSING:
+                value, source = default, "default"
+            else:
+                source = "config"
+        if key == "dist":
+            value = str(value)
+            if value not in DIST_OPTIONS:
+                raise ValueError(
+                    f"energy dist must be one of {list(DIST_OPTIONS)}, got "
+                    f"{value!r} (source: {source})"
+                )
+        else:
+            try:
+                value = float(value)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(
+                    f"energy weight '{key}' must be numeric, got {value!r} "
+                    f"(source: {source})"
+                ) from exc
+        weights[key] = value
+        sources[key] = source
+    return weights, sources
+
+
+def _parse_grid_axis(raw: Any, axis: str) -> list:
+    """Coerce one sweep-grid axis spec to a sorted-unique float list.
+
+    Accepts ``None`` (→ :data:`_SWEEP_GRID_DEFAULT`), a number, a
+    comma-separated string (what ``--set eval.calibration.sweep_weights=…``
+    produces), or a list/tuple of numbers.
+
+    Args:
+        raw: Raw axis spec.
+        axis: Axis name (error messages only).
+
+    Returns:
+        Sorted, deduplicated list of finite floats.
+
+    Raises:
+        ValueError: On unparsable / empty / non-finite specs.
+    """
+    if raw is None:
+        values: list = list(_SWEEP_GRID_DEFAULT)
+    elif isinstance(raw, str):
+        try:
+            values = [float(part) for part in raw.split(",") if part.strip()]
+        except ValueError as exc:
+            raise ValueError(
+                f"sweep grid axis '{axis}' string {raw!r} is not comma-"
+                f"separated numbers"
+            ) from exc
+    elif isinstance(raw, (int, float)) and not isinstance(raw, bool):
+        values = [float(raw)]
+    elif isinstance(raw, (list, tuple)):
+        try:
+            values = [float(v) for v in raw]
+        except (TypeError, ValueError) as exc:
+            raise ValueError(
+                f"sweep grid axis '{axis}' list {raw!r} contains non-numeric "
+                f"entries"
+            ) from exc
+    else:
+        raise ValueError(
+            f"sweep grid axis '{axis}' must be a number, comma string, or "
+            f"list, got {type(raw).__name__}"
+        )
+    if not values:
+        raise ValueError(f"sweep grid axis '{axis}' is empty")
+    for value in values:
+        if not math.isfinite(value):
+            raise ValueError(
+                f"sweep grid axis '{axis}' has non-finite value {value!r}"
+            )
+    return sorted(set(values))
+
+
+def _resolve_sweep_grid(
+    cfg: Any = None, grid: Mapping[str, Any] | Sequence[float] | None = None
+) -> dict:
+    """Resolve the (lam, mu, nu) sweep grid: explicit > config > default.
+
+    ``grid`` (function argument, e.g. from tests) wins; else the config key
+    ``eval.calibration.sweep_weights`` — a list/number/comma-string applies
+    the same values to all three axes, a mapping overrides per axis; else
+    :data:`_SWEEP_GRID_DEFAULT` per axis.
+
+    Args:
+        cfg: Config to read ``eval.calibration.sweep_weights`` from.
+        grid: Explicit grid spec (overrides cfg).
+
+    Returns:
+        ``{axis: [floats]}`` for each of ``lam``/``mu``/``nu``.
+
+    Raises:
+        ValueError: On unknown axis keys or a grid product above
+            :data:`_MAX_SWEEP_GROUPS` (report-size guard).
+    """
+    if grid is None and cfg is not None:
+        grid = _cfg_get(cfg, "eval.calibration.sweep_weights", None)
+    if grid is None:
+        return {axis: list(_SWEEP_GRID_DEFAULT) for axis in _SWEEP_AXES}
+    if isinstance(grid, Mapping):
+        unknown = sorted(set(grid) - set(_SWEEP_AXES))
+        if unknown:
+            raise ValueError(
+                f"sweep grid has unknown axis key(s) {unknown} "
+                f"(allowed: {list(_SWEEP_AXES)})"
+            )
+        resolved = {
+            axis: _parse_grid_axis(grid.get(axis), axis) for axis in _SWEEP_AXES
+        }
+    else:
+        common = _parse_grid_axis(grid, "sweep_weights")
+        resolved = {axis: list(common) for axis in _SWEEP_AXES}
+    product = 1
+    for axis in _SWEEP_AXES:
+        product *= len(resolved[axis])
+    if product > _MAX_SWEEP_GROUPS:
+        raise ValueError(
+            f"sweep grid product {product} exceeds {_MAX_SWEEP_GROUPS} "
+            f"groups — shrink eval.calibration.sweep_weights"
+        )
+    return resolved
 
 
 def _require_torch():
@@ -263,6 +491,13 @@ def load_j1_stack(ckpt_path: str | Path, cfg: Any) -> dict:
     The frozen V-JEPA encoder is **not** loaded here — the caller loads it
     separately (``representation.weights_path`` from cfg) and passes it to
     :func:`collect_signals`.
+
+    Pass-2 (P12.5/F4): the bundle snapshot's ``models.energy`` weights are
+    exposed additively as ``meta["bundle_energy_weights"]`` so
+    :func:`collect_signals` / :func:`resolve_energy_weights` can honour the
+    bundle-wins rule (explicit override > bundle snapshot > config >
+    default). No existing key or parameter changes — F3 read-only reuse is
+    unaffected.
 
     Args:
         ckpt_path: Stage-C bundle (``outputs/stage_c/best.pt``) saved by
@@ -471,6 +706,9 @@ def load_j1_stack(ckpt_path: str | Path, cfg: Any) -> dict:
     for module in (predictor, flow_policy, feasibility_head, proprio_encoder):
         module.eval()
 
+    # bundle snapshot 的 models.energy 權重（pass-2 P12.5/F4；可能不存在）。
+    raw_energy = _dotted_get(train_cfg, "models.energy", None)
+
     meta = {
         "ckpt_path": str(ckpt_path),
         "patch_dim": patch_dim,
@@ -492,6 +730,13 @@ def load_j1_stack(ckpt_path: str | Path, cfg: Any) -> dict:
             k: metadata[k]
             for k in ("stage", "seed", "epoch", "global_step")
             if k in metadata
+        },
+        # pass-2 (P12.5/F4)：bundle snapshot 的 models.energy 權重（additive
+        # key；resolve_energy_weights 的 bundle 層用它——显式 override 仍最高）。
+        "bundle_energy_weights": {
+            k: raw_energy[k]
+            for k in _ENERGY_WEIGHT_KEYS
+            if isinstance(raw_energy, Mapping) and k in raw_energy
         },
     }
     _LOG.info(
@@ -642,11 +887,18 @@ def collect_signals(
             f"(num_patches, patch_dim)=({num_patches}, {patch_dim})"
         )
 
+    # pass-2 (P12.5/F4)：显式 override > bundle snapshot > config > default。
+    # stack["meta"]["bundle_energy_weights"] 由 load_j1_stack 从 bundle
+    # metadata config snapshot 抽出（旧 bundle 無此 key 時為空 dict）。
+    energy_weights, energy_weight_sources = resolve_energy_weights(
+        cfg,
+        bundle_weights=(stack.get("meta") or {}).get("bundle_energy_weights"),
+    )
     energy_fn = SpatialDecomposedEnergy(
-        lam=float(_cfg_get(cfg, "models.energy.lam", 1.0)),
-        mu=float(_cfg_get(cfg, "models.energy.mu", 1.0)),
-        nu=float(_cfg_get(cfg, "models.energy.nu", 1.0)),
-        dist=str(_cfg_get(cfg, "models.energy.dist", "l1")),
+        lam=energy_weights["lam"],
+        mu=energy_weights["mu"],
+        nu=energy_weights["nu"],
+        dist=energy_weights["dist"],
     )
     chunk = int(_cfg_get(cfg, "eval.calibration_chunk_size", 32))
     refs64 = refs.astype(np.float64)  # §2 距離慣例は float64（chunk 外で一度だけ）
@@ -924,6 +1176,298 @@ def summarize(signals: Mapping[str, np.ndarray]) -> dict:
 
 
 # ---------------------------------------------------------------------------
+# 純邏輯（pass-2, P12.5/F4）：權重敏感度掃描＋窗口級 bootstrap 穩定性
+# ---------------------------------------------------------------------------
+
+#: bootstrap 報告的候選鍵（与 summarize 的 proposed 候選帶一致）。
+_BOOTSTRAP_CANDIDATES = (
+    "tau_e_p90", "tau_e_p95",
+    "tau_v_p90", "tau_v_p95",
+    "tau_m_p05", "tau_m_p10",
+    "tau_nn_p95",
+)
+
+
+def _subsample_signals(signals: Mapping[str, np.ndarray], stride: int) -> dict:
+    """Deterministically keep every ``stride``-th window of a signals dict.
+
+    Args:
+        signals: Output of :func:`collect_signals` (or the mock path).
+        stride: Keep indices ``0, stride, 2·stride, …`` (``stride <= 1`` is
+            a no-op copy).
+
+    Returns:
+        New dict with each array sliced along the window axis.
+    """
+    if int(stride) <= 1:
+        return dict(signals)
+    idx = slice(None, None, int(stride))
+    return {name: np.asarray(arr)[idx] for name, arr in signals.items()}
+
+
+def _feas_penalty_np_vec(feas: np.ndarray) -> np.ndarray:
+    """Vectorised Φ hinge per window — numpy mirror of the §5.8 penalty.
+
+    Uses the same shared constants as :func:`jaguar.modeling.modeling_energy
+    ._feas_penalty_np` (``FEAS_MARGIN_FLOOR`` / ``FEAS_ERR_MAX``), so the
+    sweep decomposition stays numerically consistent with the collected
+    energy signal.
+
+    Args:
+        feas: ``(n, 3)`` array in the §4.7 layout
+            ``[balance_margin, envelope_shortfall, tracking_error]``.
+
+    Returns:
+        ``(n,)`` non-negative penalty per window.
+    """
+    from jaguar.modeling.modeling_energy import FEAS_ERR_MAX, FEAS_MARGIN_FLOOR
+
+    feas = np.asarray(feas, dtype=np.float64)
+    margin, shortfall, err = feas[:, 0], feas[:, 1], feas[:, 2]
+    return (
+        np.maximum(0.0, FEAS_MARGIN_FLOOR - margin)
+        + np.maximum(0.0, shortfall)
+        + np.maximum(0.0, err - FEAS_ERR_MAX)
+    )
+
+
+def sweep_energy_weights(
+    signals: Mapping[str, np.ndarray],
+    base_weights: Mapping[str, Any],
+    grid: Mapping[str, Any] | Sequence[float] | None = None,
+    cfg: Any = None,
+) -> dict:
+    """Re-weight ONE collected pass over a (λ, μ, ν) grid — pass-2 (P12.5/F4).
+
+    The energy signal decomposes linearly in the term weights (proposal
+    §5.3, R=1 all-ones mask): ``E = region + λ·mean(ens_var) + μ·Φ(feas)``
+    with the ``nu`` balance term **skipped** in Stage-C real mode
+    (``balance=None`` — CoM is a zeros proxy). The region term and the
+    model-side signals (``ensemble_var``, ``feasibility``) are independent
+    of the energy weights, so a single collection pass at ``base_weights``
+    suffices: ``region`` is recovered analytically as
+    ``E_base − λ_base·ev − μ_base·Φ`` and each grid group is the exact
+    linear re-combination (no re-rollout, no extra model forwards).
+
+    Grid resolution: explicit ``grid`` argument > config key
+    ``eval.calibration.sweep_weights`` > :data:`_SWEEP_GRID_DEFAULT`
+    (``{0.5, 1.0, 2.0}`` per axis). A list/number/comma-string applies the
+    same values to all three axes; a mapping overrides per axis.
+
+    Per group the report carries the energy distribution stats
+    (:func:`_array_stats`) plus discriminability indicators: ``p95/p50``
+    ratio, ``std/mean``, tail mass above the **base-run** τ_e p90 candidate
+    and above the 【目標】 placeholder ``tau_e``. Everything is
+    ``proposed — pending review`` and ``auto_locked=False`` — the R6 lock
+    stays a human step (proposal §8.11).
+
+    Args:
+        signals: Output of :func:`collect_signals` (or the mock path) —
+            needs ``energy`` (n,), ``ensemble_var`` (n,) and ``feasibility``
+            (n, 3).
+        base_weights: Resolved weights the base pass ran at
+            (``lam``/``mu``/``nu``/``dist`` — e.g. from
+            :func:`resolve_energy_weights`).
+        grid: Explicit grid spec (overrides ``cfg``).
+        cfg: Config to read ``eval.calibration.sweep_weights`` from.
+
+    Returns:
+        JSON-safe ``weight_sensitivity`` section (grid, base weights, base
+        τ_e p90 reference, per-group entries).
+
+    Raises:
+        ValueError: On missing/malformed signals or an unparsable grid.
+    """
+    energy = np.asarray(signals.get("energy", np.zeros(0)), dtype=np.float64).ravel()
+    ens = np.asarray(signals.get("ensemble_var", np.zeros(0)), dtype=np.float64).ravel()
+    feas = np.asarray(signals.get("feasibility", np.zeros((0, 3))), dtype=np.float64)
+    n = int(energy.size)
+    if n == 0:
+        raise ValueError("sweep_energy_weights: signals['energy'] is empty")
+    if ens.size != n:
+        raise ValueError(
+            f"sweep_energy_weights: ensemble_var size {ens.size} != energy size {n}"
+        )
+    if feas.ndim != 2 or feas.shape != (n, len(FEAS_NAMES)):
+        raise ValueError(
+            f"sweep_energy_weights: feasibility must be ({n}, {len(FEAS_NAMES)}), "
+            f"got {feas.shape}"
+        )
+
+    resolved_grid = _resolve_sweep_grid(cfg=cfg, grid=grid)
+    phi = _feas_penalty_np_vec(feas)
+    lam_b = float(base_weights.get("lam", 1.0))
+    mu_b = float(base_weights.get("mu", 1.0))
+    # nu 項在 Stage-C real mode 被 skip（balance=None）——分解不受 nu 影響。
+    region = energy - lam_b * ens - mu_b * phi
+    base_tau_e_p90 = float(np.quantile(energy, 0.90))
+    placeholder_tau_e = float(GATE_PLACEHOLDERS["tau_e"])
+
+    groups: list = []
+    for lam in resolved_grid["lam"]:
+        for mu in resolved_grid["mu"]:
+            for nu in resolved_grid["nu"]:
+                weighted = region + lam * ens + mu * phi  # nu inert（見上）
+                stats = _array_stats(weighted)
+                qs = stats["quantiles"]
+                p95_p50 = (
+                    float(qs["p95"] / qs["p50"])
+                    if qs["p95"] is not None and qs["p50"] not in (None, 0.0)
+                    else None
+                )
+                std_mean = (
+                    float(stats["std"] / stats["mean"])
+                    if stats["mean"] not in (None, 0.0)
+                    else None
+                )
+                groups.append({
+                    "status": PROPOSED_STATUS,
+                    "auto_locked": False,
+                    "weights": {"lam": lam, "mu": mu, "nu": nu},
+                    "is_base_weights": bool(
+                        lam == lam_b and mu == mu_b
+                        and nu == float(base_weights.get("nu", 1.0))
+                    ),
+                    "energy": stats,
+                    "discriminability": {
+                        "p95_p50_ratio": p95_p50,
+                        "std_over_mean": std_mean,
+                        "tail_mass_above_base_tau_e_p90": float(
+                            np.mean(weighted > base_tau_e_p90)
+                        ),
+                        "tail_mass_above_placeholder_tau_e": float(
+                            np.mean(weighted > placeholder_tau_e)
+                        ),
+                    },
+                })
+
+    return {
+        "status": PROPOSED_STATUS,
+        "auto_locked": False,
+        "method": (
+            "analytic linear re-weighting of ONE collection pass "
+            "(E = region + λ·mean(ens_var) + μ·Φ(feas); region recovered as "
+            "E_base − λ_base·ev − μ_base·Φ)"
+        ),
+        "grid": {axis: list(vals) for axis, vals in resolved_grid.items()},
+        "base_weights": {
+            "lam": lam_b,
+            "mu": mu_b,
+            "nu": float(base_weights.get("nu", 1.0)),
+            "dist": str(base_weights.get("dist", "l1")),
+        },
+        "base_tau_e_p90_candidate": base_tau_e_p90,
+        "placeholder_tau_e": placeholder_tau_e,
+        "n_windows": n,
+        "n_groups": len(groups),
+        "groups": groups,
+        "note_nu_inert": (
+            "nu 軸在 Stage-C real mode 为 inert：balance=None（CoM 為 zeros "
+            "placeholder，com_proxy）→ ν 項被 skip，仅 nu 不同的 group 数値 "
+            "完全相同（构造上必然，非 bug）。"
+        ),
+        "lock_note": (
+            "Nothing here is locked. The R6 pre-registration lock is a "
+            "separate human-reviewed step (proposal §8.11)."
+        ),
+    }
+
+
+def bootstrap_stability(
+    signals: Mapping[str, np.ndarray], n_boot: int = 200, seed: int = 0
+) -> dict:
+    """Window-level bootstrap of the proposed candidates — pass-2 (P12.5/F4).
+
+    Resamples **windows** with replacement (seeded via
+    :func:`_rng_seed`, so a fixed ``seed`` reproduces the section exactly)
+    and recomputes the proposed candidate quantiles per resample. The
+    across-resample spread (mean/std/quantiles of each candidate) is a
+    window-level approximation of the §8.11 ≥3-seeds stability protocol —
+    it quantifies sampling noise of the candidates on the *current*
+    window set, not checkpoint/seed variance of the full pipeline.
+
+    Args:
+        signals: Output of :func:`collect_signals` (or the mock path).
+        n_boot: Number of bootstrap resamples (>= 2).
+        seed: Base seed (bootstrap RNG is domain-separated from window
+            selection / mock RNG).
+
+    Returns:
+        JSON-safe ``bootstrap_stability`` section; candidates with missing
+        inputs degrade to ``count=0`` entries. ``auto_locked=False``.
+
+    Raises:
+        ValueError: On ``n_boot < 2`` or fewer than 2 windows.
+    """
+    n_boot = int(n_boot)
+    if n_boot < 2:
+        raise ValueError(f"n_boot must be >= 2, got {n_boot}")
+    energy = np.asarray(signals.get("energy", np.zeros(0)), dtype=np.float64).ravel()
+    n = int(energy.size)
+    if n < 2:
+        raise ValueError(
+            f"bootstrap_stability needs >= 2 windows to resample, got {n}"
+        )
+    ens = (
+        np.asarray(signals["ensemble_var"], dtype=np.float64).ravel()
+        if "ensemble_var" in signals and np.asarray(signals["ensemble_var"]).size == n
+        else None
+    )
+    feas = (
+        np.asarray(signals["feasibility"], dtype=np.float64)
+        if "feasibility" in signals
+        and np.asarray(signals["feasibility"]).ndim == 2
+        and np.asarray(signals["feasibility"]).shape == (n, len(FEAS_NAMES))
+        else None
+    )
+    nn = (
+        np.asarray(signals["nn_dist"], dtype=np.float64).ravel()
+        if "nn_dist" in signals and np.asarray(signals["nn_dist"]).size == n
+        else None
+    )
+
+    rng = np.random.default_rng(_rng_seed("calibration-bootstrap", int(seed)))
+    draws: list[dict] = []
+    for _ in range(n_boot):
+        idx = rng.integers(0, n, n)
+        e = energy[idx]
+        draws.append({
+            "tau_e_p90": float(np.quantile(e, 0.90)),
+            "tau_e_p95": float(np.quantile(e, 0.95)),
+            "tau_v_p90": float(np.quantile(ens[idx], 0.90)) if ens is not None else None,
+            "tau_v_p95": float(np.quantile(ens[idx], 0.95)) if ens is not None else None,
+            "tau_m_p05": float(np.quantile(feas[idx, 0], 0.05)) if feas is not None else None,
+            "tau_m_p10": float(np.quantile(feas[idx, 0], 0.10)) if feas is not None else None,
+            "tau_nn_p95": float(np.quantile(nn[idx], 0.95)) if nn is not None else None,
+        })
+
+    candidates = {
+        name: _array_stats(
+            np.array([d[name] for d in draws if d[name] is not None], dtype=np.float64)
+        )
+        for name in _BOOTSTRAP_CANDIDATES
+    }
+    return {
+        "status": PROPOSED_STATUS,
+        "auto_locked": False,
+        "method": (
+            "window-level bootstrap (resample windows with replacement, "
+            "recompute candidate quantiles per resample) — a window-level "
+            "approximation of the §8.11 >=3-seeds stability protocol; it "
+            "does NOT replace multi-seed / multi-checkpoint reruns"
+        ),
+        "n_boot": n_boot,
+        "seed": int(seed),
+        "n_windows": n,
+        "candidates": candidates,
+        "lock_note": (
+            "Nothing here is locked. The R6 pre-registration lock is a "
+            "separate human-reviewed step (proposal §8.11)."
+        ),
+    }
+
+
+# ---------------------------------------------------------------------------
 # 純邏輯（mock）＋ torch-gated（real）：orchestration
 # ---------------------------------------------------------------------------
 
@@ -939,10 +1483,17 @@ def _build_mock_signals(
     random feasibility reports and ensemble variances, and real NN distances
     against the (synthetic or loaded) bank.
 
+    Energy weights go through :func:`resolve_energy_weights` (no bundle in
+    mock mode), so ``eval.calibration.energy_weights_override`` also works
+    on the mock path. Pass-2 (P12.5/F4): the reported ``ensemble_var``
+    signal is the **same** per-window mean that the energy λ-term consumes
+    (mirror of the real-path contract), which keeps the
+    :func:`sweep_energy_weights` linear decomposition exact on mock data.
+
     Args:
         n: Number of fake windows.
         refs: ``(m, P, d)`` float32 bank references.
-        cfg: Config for ``models.energy.*`` weights.
+        cfg: Config for ``models.energy.*`` weights (＋override key).
         seed: RNG seed (deterministic).
 
     Returns:
@@ -958,18 +1509,20 @@ def _build_mock_signals(
     nn_idx = dists.argmin(axis=1)
     nn_dist = dists.min(axis=1)
 
-    lam = float(_cfg_get(cfg, "models.energy.lam", 1.0))
-    mu = float(_cfg_get(cfg, "models.energy.mu", 1.0))
-    nu = float(_cfg_get(cfg, "models.energy.nu", 1.0))
-    dist = str(_cfg_get(cfg, "models.energy.dist", "l1"))
+    energy_weights, _sources = resolve_energy_weights(cfg)
+    lam = energy_weights["lam"]
+    mu = energy_weights["mu"]
+    nu = energy_weights["nu"]
+    dist = energy_weights["dist"]
     ones = np.ones((1, p), dtype=np.float64)
 
     energies = np.empty(n, dtype=np.float64)
+    ens = np.empty(n, dtype=np.float64)
     feas = rng.uniform(0.0, 1.0, size=(n, len(FEAS_NAMES))).astype(np.float64)
-    ens = rng.uniform(0.0, 0.01, size=(n,)).astype(np.float64)
     for i in range(n):
         pred = z[i] + rng.normal(scale=0.05, size=(p, d)).astype(np.float32)
         ev = rng.uniform(0.0, 0.01, size=(p, d))
+        ens[i] = float(ev.mean())  # 与 energy λ 項consumed 的量一致（pass-2）
         energies[i] = spatial_energy_np(
             pred.astype(np.float64), refs[nn_idx[i]].astype(np.float64),
             ones, lam=lam, mu=mu, nu=nu,
@@ -1055,6 +1608,10 @@ def run_calibration(
     max_windows: int,
     seed: int = 0,
     mock: bool | None = None,
+    # -- pass-2 (P12.5/F4) additive options; defaults preserve R7 behaviour --
+    window_stride: int = 1,
+    sweep_weights: bool = False,
+    n_boot: int = 0,
 ) -> dict:
     """Orchestrate the threshold-calibration pilot; return a JSON-safe report.
 
@@ -1071,31 +1628,58 @@ def run_calibration(
     signals come from :func:`_build_mock_signals` (random-latent fakes —
     no models). Everything is labeled :data:`MOCK_LABEL`.
 
+    Pass-2 (P12.5/F4) options — all additive, defaults keep the R7 report
+    shape intact:
+
+    - ``window_stride``: deterministic subsampling — keep every N-th
+      selected window (real path: strided index list; mock path: strided
+      signals). ``1`` = no subsampling.
+    - ``sweep_weights``: add the ``weight_sensitivity`` section —
+      :func:`sweep_energy_weights` over the (λ, μ, ν) grid resolved from
+      ``eval.calibration.sweep_weights`` (default ``{0.5, 1.0, 2.0}³``) on
+      the SAME collected windows.
+    - ``n_boot``: window-level bootstrap resamples (``0`` = off; ``>= 2``
+      adds the ``bootstrap_stability`` section via :func:`bootstrap_stability`
+      with the run ``seed`` controlling the resample RNG — the §8.11 ≥3-seeds
+      protocol's window-level approximation).
+
     Args:
         cfg: Merged config (``models.energy.*``, ``representation.*``,
-            ``data.*``, ``eval.calibration_chunk_size``).
+            ``data.*``, ``eval.calibration_chunk_size``, and the pass-2 keys
+            ``eval.calibration.energy_weights_override`` /
+            ``eval.calibration.sweep_weights``).
         ckpt_path: Stage-C bundle path (real path; ignored in mock).
         bank_dir: ReferenceBank directory (``ReferenceBank.load``).
         encoder: Frozen V-JEPA encoder (real path; None → built from cfg
             ``representation.*``). Ignored in mock.
         max_windows: Cap on calibration windows (>= 1).
-        seed: Deterministic seed (window selection + mock RNG).
+        seed: Deterministic seed (window selection + mock RNG + bootstrap).
         mock: Force mock mode; None → infer from cfg flags.
+        window_stride: Keep every N-th window (>= 1; 1 = all).
+        sweep_weights: Add the weight-sensitivity sweep section.
+        n_boot: Bootstrap resample count (0 = off; 1 raises; >= 2 = on).
 
     Returns:
         JSON-safe report dict: honesty flags, dims, per-signal stats,
         proposed thresholds (``proposed — pending review``), the current
-        【目標】 placeholders for comparison, review checklist and notes.
+        【目標】 placeholders for comparison, review checklist and notes —
+        plus, when enabled, ``weight_sensitivity`` / ``bootstrap_stability``
+        sections and the resolved ``energy_weights`` (+ sources).
 
     Raises:
-        ValueError: On ``max_windows < 1``, a missing ``data.root`` (real
-            path), or an empty window selection.
+        ValueError: On ``max_windows < 1``, ``window_stride < 1``,
+            ``n_boot == 1``, a missing ``data.root`` (real path), or an
+            empty window selection.
         ImportError: If torch is unavailable on the real path.
     """
     t0 = time.time()
     set_seed(int(seed))
     if int(max_windows) < 1:
         raise ValueError(f"max_windows must be >= 1, got {max_windows}")
+    if int(window_stride) < 1:
+        raise ValueError(f"window_stride must be >= 1, got {window_stride}")
+    if int(n_boot) == 1:
+        raise ValueError("n_boot must be 0 (off) or >= 2 — a single resample carries no stability information")
     if mock is None:
         mock = bool(_cfg_get(cfg, "data.synthetic", False)) or bool(
             _cfg_get(cfg, "representation.mock", False)
@@ -1131,10 +1715,13 @@ def run_calibration(
             bank = ReferenceBank(recs)
         refs = np.stack([np.asarray(r.z_boundary, dtype=np.float32) for r in bank.records])
         signals = _build_mock_signals(int(max_windows), refs, cfg, int(seed))
+        # pass-2：确定性窗口子抽樣（mock 路徑對 signals 視窗軸 stride）。
+        signals = _subsample_signals(signals, int(window_stride))
         dims = {"P": int(refs.shape[1]), "d": int(refs.shape[2])}
-        n_windows = int(max_windows)
+        n_windows = int(np.asarray(signals["energy"]).shape[0])
         held_out = None
         stack_meta = None
+        bundle_energy_weights = None  # mock 無 bundle snapshot
         encoder_mock = True  # mock 路径无真实 encoder——一律标 MOCK
     else:
         if ckpt_path is None:
@@ -1168,6 +1755,15 @@ def run_calibration(
         indices, held_out = _select_windows(dataset, bank, int(max_windows), int(seed))
         if not indices:
             raise ValueError("run_calibration: no candidate windows in the dataset")
+        # pass-2：确定性窗口子抽樣——每 window_stride 個保留一個（seeded
+        # selection 之後 stride，可重現）。
+        if int(window_stride) > 1:
+            indices = indices[:: int(window_stride)]
+            if not indices:
+                raise ValueError(
+                    "run_calibration: window_stride left no windows — lower "
+                    "the stride or raise --max-windows"
+                )
         signals = collect_signals(
             stack,
             encoder,
@@ -1183,7 +1779,13 @@ def run_calibration(
         }
         n_windows = len(indices)
         stack_meta = stack["meta"]["bundle_metadata"]
+        bundle_energy_weights = stack["meta"].get("bundle_energy_weights")
 
+    # pass-2（P12.5/F4）：resolved energy weights（显式 override > bundle
+    # snapshot > config > default）——report 如實記錄權重来源層。
+    energy_weights, energy_weight_sources = resolve_energy_weights(
+        cfg, bundle_weights=bundle_energy_weights
+    )
     summary = summarize(signals)
     report = {
         "report": "threshold_calibration_pilot",
@@ -1205,12 +1807,9 @@ def run_calibration(
         "held_out_trajectories": held_out,
         "dims": dims,
         "stack_meta": stack_meta,
-        "energy_weights": {
-            "lam": float(_cfg_get(cfg, "models.energy.lam", 1.0)),
-            "mu": float(_cfg_get(cfg, "models.energy.mu", 1.0)),
-            "nu": float(_cfg_get(cfg, "models.energy.nu", 1.0)),
-            "dist": str(_cfg_get(cfg, "models.energy.dist", "l1")),
-        },
+        "energy_weights": dict(energy_weights),
+        "energy_weights_sources": dict(energy_weight_sources),
+        "window_stride": int(window_stride),
         "current_placeholders": dict(GATE_PLACEHOLDERS),
         **summary,
         "notes": [
@@ -1232,6 +1831,16 @@ def run_calibration(
         "seed": int(seed),
         "duration_s": round(time.time() - t0, 3),
     }
+    # -- pass-2 (P12.5/F4)：敏感度掃描＋窗口級 bootstrap（全部 proposed，
+    #    不自動鎖定——R6 lock 為獨立 human 步骤）---------------------------
+    if sweep_weights:
+        report["weight_sensitivity"] = sweep_energy_weights(
+            signals, energy_weights, cfg=cfg
+        )
+    if int(n_boot) >= 2:
+        report["bootstrap_stability"] = bootstrap_stability(
+            signals, n_boot=int(n_boot), seed=int(seed)
+        )
     if mock:
         _LOG.warning("calibration ran on MOCK data — %s", MOCK_LABEL)
     else:
