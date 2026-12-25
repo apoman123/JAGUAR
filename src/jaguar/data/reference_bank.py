@@ -138,14 +138,18 @@ class ReferenceBank:
             for i, (s, e) in enumerate(segs):
                 if named_texts is not None and (traj_id, s, e) in named_texts:
                     text = named_texts[(traj_id, s, e)]  # stage_s VLM naming (E3)
-                elif vlm_namer is None:
+                elif callable(vlm_namer):
+                    text = vlm_namer(z[s:e], instruction)  # legacy 2-arg hook
+                else:
+                    # vlm_namer None 或 name_segment 协议对象（stage_s E3）且
+                    # named_texts 缺 key：naming 是 stage_s 的職責（vlm_stats
+                    # 已計數）；build 不再誤呼叫、落模板 fallback（誠實——
+                    # 2026-12-25 修复：先前會 TypeError crash 整個 build）。
                     text = (
                         f"subtask {i + 1}: {instruction}"
                         if instruction
                         else f"subtask_{i + 1}"
                     )
-                else:
-                    text = vlm_namer(z[s:e], instruction)
                 boundary_idx = min(max(e - 1, s), T - 1)
                 records.append(
                     ReferenceRecord(

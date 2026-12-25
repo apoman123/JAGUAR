@@ -14,6 +14,7 @@ human-annotated subset (500 trajectories).
 from __future__ import annotations
 
 import json
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -190,55 +191,122 @@ def build_reference_bank_from_dataset(
         and _torch.cuda.is_available()
     ):
         encoder.to(_torch.device("cuda"))
-    for tid in traj_ids:
-        idxs = sorted(traj_indices[tid])
-        first = dataset[idxs[0]]
-        metas[tid] = {
-            "task_id": first["task_id"],
-            "scene_id": first["scene_id"],
-            "instruction": first["language"],
-        }
-        frames = np.stack([dataset[i]["image"] for i in idxs])  # (T,3,H,W) uint8
-        latents = []
-        for start in range(0, frames.shape[0], encode_chunk):
-            chunk = frames[start : start + encode_chunk]
-            if _torch is not None:
-                batch = _torch.as_tensor(chunk, dtype=_torch.float32).div_(255.0)
-                dev = getattr(encoder, "device", None)  # duck-typed fakes lack it
-                if dev is not None:
-                    batch = batch.to(dev)
-            else:
-                batch = chunk.astype(np.float32) / 255.0
-            latents.append(_to_numpy(encoder.encode(batch)))
-        z = np.concatenate(latents, axis=0)  # (T,P,d)
-        z_streams[tid] = z
-        segs = segment_trajectories(z, **seg_kwargs)
-        segments[tid] = [(s.start, s.end) for s in segs]
-        # VLM naming (E3): 3 keyframes per segment (start/middle/end);
-        # failure → template fallback + count (honest — summary/QC guard).
-        if _frame_namer is not None:
-            instruction = metas[tid]["instruction"]
-            for i, (s, e) in enumerate(segments[tid]):
-                kf = sorted(
-                    {
-                        max(s, 0),
-                        (s + e) // 2,
-                        min(max(e - 1, s), frames.shape[0] - 1),
-                    }
-                )
+    # -- GPU-utilization 优化（2026-12-25 使用者指示）----------------------------
+    # (1) 快速解碼：``dataset.anchor_frames_for_indices``——每 episode 一次
+    #     av.open＋一遍順序解碼（vs per-sample open+seek；輸出 bit-identical、
+    #     fixture-tested）。Fallback：per-sample 路徑（synthetic/duck-typed
+    #     fakes raise NotImplementedError → one-strike 安全降級）。
+    # (2) Prefetch：2-worker pool 解碼 k+1（av 在 libavcodec 內釋放 GIL），
+    #     與 k 的 GPU encode 重疊。
+    # (3) VLM naming：4-worker pool（endpoint 16 slots）；關鍵幀 **copy**
+    #     （view 會讓每-trajectory frame stack 被 future 引用至收集時——
+    #     350 eps 下 ~124GB 風險）；結果 loop 後收集（誠實 named/failed）。
+    _fast_decode = hasattr(dataset, "anchor_frames_for_indices")
+    _decode_pool = ThreadPoolExecutor(max_workers=2) if _fast_decode else None
+    _name_pool = (
+        ThreadPoolExecutor(max_workers=4) if _frame_namer is not None else None
+    )
+    _decode_futures: dict = {}
+    _name_futures: dict = {}
+    try:
+        for k, tid in enumerate(traj_ids):
+            idxs = sorted(traj_indices[tid])
+            first = dataset[idxs[0]]
+            metas[tid] = {
+                "task_id": first["task_id"],
+                "scene_id": first["scene_id"],
+                "instruction": first["language"],
+            }
+            frames = None
+            if _fast_decode and _decode_pool is not None:
                 try:
-                    text = _frame_namer.name_segment(
-                        [frames[j] for j in kf],
-                        instruction=instruction,
-                        trajectory_id=tid,
-                        start=s,
-                        end=e,
-                        segment_index=i,
+                    if tid in _decode_futures:
+                        frames = _decode_futures.pop(tid).result()
+                    else:
+                        frames = dataset.anchor_frames_for_indices(idxs)
+                except (
+                    NotImplementedError,
+                    RuntimeError,
+                    ValueError,
+                    FileNotFoundError,
+                ):
+                    frames = None  # 降級 per-sample 路徑（誠實失敗）
+                    _fast_decode = False
+                if _fast_decode and k + 1 < len(traj_ids):
+                    nxt = traj_ids[k + 1]
+                    _decode_futures[nxt] = _decode_pool.submit(
+                        dataset.anchor_frames_for_indices,
+                        sorted(traj_indices[nxt]),
                     )
-                    named_texts[(tid, s, e)] = text
-                    vlm_stats["named"] += 1
-                except Exception:  # noqa: BLE001 — naming failure degrades to template, counted
-                    vlm_stats["failed"] += 1
+            if frames is None:
+                frames = np.stack([dataset[i]["image"] for i in idxs])  # (T,3,H,W) uint8
+            latents = []
+            for start in range(0, frames.shape[0], encode_chunk):
+                chunk = frames[start : start + encode_chunk]
+                if _torch is not None:
+                    batch = _torch.as_tensor(chunk, dtype=_torch.float32).div_(255.0)
+                    dev = getattr(encoder, "device", None)  # duck-typed fakes lack it
+                    if dev is not None:
+                        batch = batch.to(dev)
+                else:
+                    batch = chunk.astype(np.float32) / 255.0
+                latents.append(_to_numpy(encoder.encode(batch)))
+            z = np.concatenate(latents, axis=0)  # (T,P,d)
+            z_streams[tid] = z
+            segs = segment_trajectories(z, **seg_kwargs)
+            segments[tid] = [(s.start, s.end) for s in segs]
+            # VLM naming (E3): 3 keyframes per segment (start/middle/end);
+            # failure → template fallback + count (honest — summary/QC guard).
+            if _frame_namer is not None:
+                instruction = metas[tid]["instruction"]
+                for i, (s, e) in enumerate(segments[tid]):
+                    kf = sorted(
+                        {
+                            max(s, 0),
+                            (s + e) // 2,
+                            min(max(e - 1, s), frames.shape[0] - 1),
+                        }
+                    )
+                    if _name_pool is not None:
+                        kf_frames = [np.ascontiguousarray(frames[j]) for j in kf]
+                        _name_futures[(tid, s, e)] = _name_pool.submit(
+                            _frame_namer.name_segment,
+                            kf_frames,
+                            instruction=instruction,
+                            trajectory_id=tid,
+                            start=s,
+                            end=e,
+                            segment_index=i,
+                        )
+                    else:
+                        try:
+                            text = _frame_namer.name_segment(
+                                [frames[j] for j in kf],
+                                instruction=instruction,
+                                trajectory_id=tid,
+                                start=s,
+                                end=e,
+                                segment_index=i,
+                            )
+                            named_texts[(tid, s, e)] = text
+                            vlm_stats["named"] += 1
+                        except Exception:  # noqa: BLE001 — naming failure degrades to template, counted
+                            vlm_stats["failed"] += 1
+        # 收集并行 naming 結果（誠實計數；缺 key 由 ReferenceBank.build
+        # 模板 fallback）。
+        for key, fut in _name_futures.items():
+            try:
+                named_texts[key] = fut.result()
+                vlm_stats["named"] += 1
+            except Exception:  # noqa: BLE001 — naming failure degrades to template, counted
+                vlm_stats["failed"] += 1
+    finally:
+        if _decode_pool is not None:
+            for fut in _decode_futures.values():
+                fut.cancel()
+            _decode_pool.shutdown(wait=False)
+        if _name_pool is not None:
+            _name_pool.shutdown(wait=True)
 
     bank = ReferenceBank.build(
         z_streams, segments, metas, vlm_namer=vlm_namer, named_texts=named_texts

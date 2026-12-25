@@ -1259,3 +1259,31 @@ def test_drop_episode_tasks_unresolvable_raises(tmp_path):
     )
     with pytest.raises(ValueError, match="selected 0"):
         LocoManDataset(root=str(root), synthetic=False, task_filter=[0])
+
+
+# -- GPU-utilization 优化：sequential anchor decode fast path ------------------
+
+
+def test_anchor_frames_sequential_matches_per_sample(tmp_path):
+    """Sequential 快速路徑 == per-sample 路徑（bit-exact）：全量＋子集＋錯誤。"""
+    root = _build_lerobot_fixture(tmp_path / "seqfast", n_episodes=3, n_frames=20)
+    ds = LocoManDataset(root=str(root), synthetic=False)
+    # 3 eps × (20 − CHUNK_H 16 + 1) = 15 window samples
+    all_idx = list(range(len(ds)))
+    assert len(all_idx) == 15
+    fast = ds.anchor_frames_for_indices(all_idx)
+    slow = np.stack([ds[i]["image"] for i in all_idx])
+    assert fast.shape == slow.shape == (15, 3, _FIXTURE_H, _FIXTURE_W)
+    assert np.array_equal(fast, slow)  # bit-exact（同一解碼器、确定性）
+    # 非連續子集（跨 episode）
+    subset = [0, 2, 7, 11]
+    assert np.array_equal(
+        ds.anchor_frames_for_indices(subset),
+        np.stack([ds[i]["image"] for i in subset]),
+    )
+    with pytest.raises(IndexError):
+        ds.anchor_frames_for_indices([len(ds)])
+    with pytest.raises(NotImplementedError):
+        LocoManDataset(
+            synthetic=True, max_samples=4, image_height=16, image_width=24
+        ).anchor_frames_for_indices([0])

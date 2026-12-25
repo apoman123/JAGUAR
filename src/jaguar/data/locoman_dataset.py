@@ -1586,6 +1586,117 @@ def _decode_frame_av(video_path: Path, frame_index: int, fps: float) -> np.ndarr
     return arr
 
 
+def _normalize_frame_orientation(
+    arr: Any, expected_hw: Optional[Tuple[int, int]], video_path: Path
+) -> np.ndarray:
+    """解碼幀 → CHW uint8 方向归一（per-frame 與 sequential 路徑共用）。
+
+    orientation 以 ``expected_hw``（info.json video dims；缺省時 constructor
+    dims）判別 HWC/CHW 並統一 transpose 為 CHW（语义與原
+    :func:`_decode_video_frame` 尾部一致——2026-12-25 GPU 优化时抽取为
+    shared helper，保证两条解码路径 bit-identical 输出）。
+
+    Args:
+        arr: decoded frame（HWC 或 CHW）。
+        expected_hw: ``(H, W)`` 或 None。
+        video_path: 错误訊息用。
+
+    Returns:
+        ``(3, H, W)`` uint8 contiguous ndarray。
+
+    Raises:
+        ValueError: ndim 非 3 或 shape 與 expected dims 不一致。
+    """
+    arr = np.asarray(arr)
+    if arr.ndim != 3:
+        raise ValueError(
+            f"{video_path}: decoded frame has unexpected ndim {arr.ndim} shape {arr.shape}"
+        )
+    if expected_hw is not None:
+        h, w = int(expected_hw[0]), int(expected_hw[1])
+        if arr.shape[-1] == 3 and (arr.shape[0], arr.shape[1]) == (h, w):
+            arr = np.transpose(arr, (2, 0, 1))  # HWC → CHW
+        elif (arr.shape[1], arr.shape[2]) == (h, w):
+            pass  # 已是 CHW
+        else:
+            raise ValueError(
+                f"{video_path}: decoded frame shape {arr.shape} inconsistent with "
+                f"expected video dims {(h, w)} (info.json video.height/width)"
+            )
+    elif arr.shape[0] != 3 and arr.shape[-1] == 3:
+        arr = np.transpose(arr, (2, 0, 1))  # 假設 HWC → CHW
+    return np.ascontiguousarray(arr, dtype=np.uint8)
+
+
+def _decode_episode_anchor_frames_av(
+    video_path: Path, needed: Sequence[int], fps: float
+) -> Dict[int, np.ndarray]:
+    """Sequential 快速路徑：單一 av.open＋一遍解碼 → {frame_index: HWC uint8}。
+
+    GPU-utilization 优化（2026-12-25）：per-sample 路徑
+    (:func:`_decode_frame_av`) 每幀一次 open+seek——對整集 anchor frames 是
+    O(T) 次容器開啟；本函數一次開啟＋一遍順序解碼收齊所有_needed 幀
+    （pts 回收語義相同：``round(pts * tb * rate)``；跳號越過 needed 幀 →
+    該幀缺席 → ValueError（誠實）；pts 不可用 → 從 0 線性計數 fallback）。
+    解碼在最後一個 needed 幀收齊後即停（省尾部）。
+
+    Args:
+        video_path: episode mp4 路徑。
+        needed: 要收的 frame indices（episode-local、0-based；自動去重排序）。
+        fps: rate 不可用時的 fallback fps。
+
+    Returns:
+        {frame_index: ``(H, W, 3)`` rgb24 uint8}。
+
+    Raises:
+        ValueError: av 解碼異常/needed 幀超出影片長度/pts 中途失效。
+    """
+    import av
+
+    needed_set = {int(n) for n in needed}
+    if not needed_set:
+        return {}
+    last_needed = max(needed_set)
+    collected: Dict[int, np.ndarray] = {}
+    with av.open(str(video_path)) as container:
+        stream = container.streams.video[0]
+        tb = stream.time_base
+        rate = float(stream.average_rate or stream.base_rate or 0.0) or float(fps)
+        pts_mode = tb is not None and rate > 0.0
+        if pts_mode:
+            first_needed = min(needed_set)
+            if first_needed > 0:
+                target_pts = int(round(first_needed / rate / float(tb)))
+                container.seek(
+                    target_pts, backward=True, any_frame=False, stream=stream
+                )
+        if pts_mode:
+            for candidate in container.decode(stream):
+                if candidate.pts is None:
+                    raise ValueError(
+                        f"{video_path}: pts unavailable mid-stream — sequential "
+                        "fast path refuses (per-frame path would linearly restart)"
+                    )
+                idx = int(round(float(candidate.pts * tb) * rate))
+                if idx in needed_set:
+                    collected[idx] = candidate.to_ndarray(format="rgb24")
+                if idx >= last_needed:
+                    break
+        else:
+            for n, candidate in enumerate(container.decode(stream)):
+                if n in needed_set:
+                    collected[n] = candidate.to_ndarray(format="rgb24")
+                if n >= last_needed:
+                    break
+    missing = needed_set - set(collected)
+    if missing:
+        raise ValueError(
+            f"{video_path}: frames {sorted(missing)} beyond end of video "
+            "(sequential decode stopped early)"
+        )
+    return collected
+
+
 def _decode_video_frame(
     video_path: Path,
     frame_index: int,
@@ -1616,25 +1727,7 @@ def _decode_video_frame(
         arr = _decode_frame_torchcodec(video_path, frame_index)
     else:
         arr = _decode_frame_av(video_path, frame_index, fps)
-    arr = np.asarray(arr)
-    if arr.ndim != 3:
-        raise ValueError(
-            f"{video_path}: decoded frame has unexpected ndim {arr.ndim} shape {arr.shape}"
-        )
-    if expected_hw is not None:
-        h, w = int(expected_hw[0]), int(expected_hw[1])
-        if arr.shape[-1] == 3 and (arr.shape[0], arr.shape[1]) == (h, w):
-            arr = np.transpose(arr, (2, 0, 1))  # HWC → CHW
-        elif (arr.shape[1], arr.shape[2]) == (h, w):
-            pass  # 已是 CHW
-        else:
-            raise ValueError(
-                f"{video_path}: decoded frame shape {arr.shape} inconsistent with "
-                f"expected video dims {(h, w)} (info.json video.height/width)"
-            )
-    elif arr.shape[0] != 3 and arr.shape[-1] == 3:
-        arr = np.transpose(arr, (2, 0, 1))  # 假設 HWC → CHW
-    return np.ascontiguousarray(arr, dtype=np.uint8)
+    return _normalize_frame_orientation(arr, expected_hw, video_path)
 
 
 def load_locoman(
@@ -2238,6 +2331,78 @@ class LocoManDataset:
         for i in range(len(self)):
             groups.setdefault(self[i]["trajectory_id"], []).append(i)
         return groups
+
+    def anchor_frames_for_indices(self, index_list: Sequence[int]) -> np.ndarray:
+        """Real-mode 快速路徑：順序解碼 anchor（window 起始）幀。
+
+        ``dataset[i]["image"]``（window sample ``w``）＝ ``frame_index == w``
+        的影片幀（:meth:`_real_getitem` 語義）。Per-sample 路徑每幀一次
+        open+seek；本方法每個 episode span **一次 av.open＋一遍順序解碼**
+        收齊所需 anchor 幀，輸出與
+        ``np.stack([self[i]["image"] for i in index_list])`` **bit-identical**
+        （fixture-tested）。Stage S 用此重疊 CPU decode 與 GPU encode
+        （GPU-utilization 优化，2026-12-25 使用者指示）。
+
+        Args:
+            index_list: sample indices（任意 order；輸出依此 order；支援負索引）。
+
+        Returns:
+            ``(N, 3, H, W)`` uint8 contiguous ndarray。
+
+        Raises:
+            NotImplementedError: synthetic 模式或 skeleton 降級。
+            RuntimeError: av（PyAV）未安裝。
+            IndexError: index 超出範圍。
+            FileNotFoundError: 該集影片檔缺席。
+            ValueError: 解碼不一致（跳號/超長）。
+        """
+        if self.synthetic:
+            raise NotImplementedError(
+                "anchor_frames_for_indices is real-mode only (synthetic "
+                "samples come from the HF store — no video)"
+            )
+        reason = self._real_access_reason()
+        if reason is not None:
+            raise NotImplementedError(f"{_REAL_DECODE_MSG}\nRecorded reason: {reason}")
+        state = self._real
+        assert state is not None
+        try:
+            import av  # noqa: F401
+        except ImportError as exc:
+            raise RuntimeError(
+                "anchor_frames_for_indices requires av (PyAV) — install the "
+                "[video] extra"
+            ) from exc
+        n = self._n_samples
+        idxs: List[int] = []
+        for i in index_list:
+            ii = int(i) + n if int(i) < 0 else int(i)
+            if not 0 <= ii < n:
+                raise IndexError(f"index {i} out of range for {n} samples")
+            idxs.append(ii)
+        offs = state.cum_offsets
+        spans: Dict[int, List[int]] = {}
+        for i in idxs:
+            pos = bisect.bisect_right(offs, i) - 1
+            spans.setdefault(pos, []).append(i)
+        out: Dict[int, np.ndarray] = {}
+        for pos, idx_group in spans.items():
+            entry = state.entries[pos]
+            if entry.video_path is None:
+                raise FileNotFoundError(
+                    f"episode {entry.episode_index:06d}: video file missing "
+                    "(warned at construction)"
+                )
+            base = int(offs[pos])
+            needed = sorted({i - base for i in idx_group})
+            frames_hwc = _decode_episode_anchor_frames_av(
+                entry.video_path, needed, state.fps
+            )
+            for i in idx_group:
+                out[i] = _normalize_frame_orientation(
+                    frames_hwc[i - base], state.expected_hw, entry.video_path
+                )
+        return np.stack([out[i] for i in idxs], axis=0)
 
     def summary(self) -> Dict[str, Any]:
         """Honest result metadata/summary（INTERFACES §7.4 誠實紀律）.
