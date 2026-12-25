@@ -25,18 +25,24 @@ __all__ = ["build_reference_bank_from_dataset", "save_stage_s_outputs", "_to_num
 MOCK_LABEL = "MOCK — pipeline check only, not research results"
 
 
-def _to_numpy(z: Any) -> np.ndarray:
-    """Convert torch tensors (or array-likes) to float64 numpy.
+def _to_numpy(z: Any, dtype: Any = np.float64) -> np.ndarray:
+    """Convert torch tensors (or array-likes) to numpy with the given dtype.
 
     Args:
         z: Tensor or ndarray from an encoder.
+        dtype: Target numpy dtype (default float64 — backward-compatible for
+            all existing consumers). Stage S passes **float32**: the encoder
+            outputs fp32, so an fp64 cast adds zero information while doubling
+            z_streams memory (~355→~178 GB at 350 eps); segmentation
+            upcasts to fp64 internally (segmentation.py L52), so its math
+            stays bit-identical (2026-12-25 silent-death diagnosis).
 
     Returns:
         Numpy array view/copy.
     """
     if hasattr(z, "detach"):
-        return z.detach().cpu().numpy().astype(np.float64)
-    return np.asarray(z, dtype=np.float64)
+        return z.detach().cpu().numpy().astype(dtype)
+    return np.asarray(z, dtype=dtype)
 
 
 def _csv_int_list(value):
@@ -250,11 +256,22 @@ def build_reference_bank_from_dataset(
                         batch = batch.to(dev)
                 else:
                     batch = chunk.astype(np.float32) / 255.0
-                latents.append(_to_numpy(encoder.encode(batch)))
+                # fp32 storage (2026-12-25): encoder outputs fp32 — fp64 cast
+                # doubled z_streams memory for zero information (~355 GB at
+                # 350 eps; the run died silently near peak). Segmentation
+                # upcasts to fp64 internally → bit-identical math.
+                latents.append(_to_numpy(encoder.encode(batch), dtype=np.float32))
             z = np.concatenate(latents, axis=0)  # (T,P,d)
             z_streams[tid] = z
             segs = segment_trajectories(z, **seg_kwargs)
             segments[tid] = [(s.start, s.end) for s in segs]
+            # 進度心跳（2026-12-25：静默 loop 使近peak死亡无法定位——現在
+            # 每 25 trajs 記一行位置）。
+            if (k + 1) % 25 == 0 or k + 1 == len(traj_ids):
+                print(
+                    f"[stage_s] {k + 1}/{len(traj_ids)} trajectories encoded",
+                    flush=True,
+                )
             # VLM naming (E3): 3 keyframes per segment (start/middle/end);
             # failure → template fallback + count (honest — summary/QC guard).
             if _frame_namer is not None:
